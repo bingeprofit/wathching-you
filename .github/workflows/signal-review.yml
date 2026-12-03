@@ -329,4 +329,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - run: git push -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" --delete export-enc || true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/export-enc" || echo "이미 없음"
