@@ -407,6 +407,12 @@ def summarize(rows: list[dict]) -> str:
         cut("  ★4~5", lambda r: r.get("market") == "kr" and (r.get("q") or 0) >= 4)
         cut("  ★2~3", lambda r: r.get("market") == "kr" and r.get("q") in (2, 3))
         cut("  ★0~1", lambda r: r.get("market") == "kr" and r.get("q") is not None and r["q"] <= 1)
+    # 순도 (2026-12-03 도입 — σ4.5%↑·12~14시·시총 5천억~3조·원인 덜 알려짐·고점 직하 아님). 전진 검증용.
+    if any(r.get("pur") is not None for r in done):
+        out += ["", "*한국 상승 — 순도별 (12/3 이후 알림, 전진 검증)*"]
+        cut("  💎 5/5", lambda r: r.get("market") == "kr" and (r.get("pur") or 0) >= 5)
+        cut("  🔷 4/5", lambda r: r.get("market") == "kr" and r.get("pur") == 4)
+        cut("  ▫️ 0~3", lambda r: r.get("market") == "kr" and r.get("pur") is not None and r["pur"] <= 3)
     # 미국 급등주 종가 추격: 종가가 알림가 이상으로 끝난 것을 '종가에' 샀다면
     us_up = [r for r in done if r.get("market") == "us" and r.get("r_close") is not None]
     if us_up:

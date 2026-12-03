@@ -1377,6 +1377,9 @@ def log_signals(picks: list[dict], attrib: dict, market: str) -> None:
                     "confidence": a.get("confidence"),
                     "mcap": _num(r.get("mcap")), "q": r.get("q"), "q_hit": r.get("q_hit"),
                     "lc_oversold": bool(r.get("lc_oversold")), "chase_warn": bool(r.get("chase_warn")),
+                    "pur": r.get("pur"), "pur_hit": r.get("pur_hit"), "pur_warn": r.get("pur_warn"),
+                    "hi_dist": r.get("hi_dist"),
+                    "regime_wr": (_REGIME.get(market) or {}).get("wr"),
                 }, ensure_ascii=False) + "\n")
     except Exception as e:
         log(f"신호 로깅 실패: {str(e)[:80]}")
@@ -1564,6 +1567,67 @@ def send(picks: list[dict], attrib: dict, market: str, markup: str = ""):
 _EVENT = re.compile(r"임상|허가|FDA|승인|신약|품목|CMS|EMA|식약처", re.I)
 
 
+# ── 순도 (2026-12-03, 10/12~12/02 모의 자동매매 청산 369건 분석) ───────────────────
+# '수익 청산'(익절 + 수익 난 시간청산) 비율이 높았던 조건 다섯 가지. 주차(시장 국면)를
+# 통제한 로지스틱 회귀에서도 다섯 모두 5% 수준에서 유의했다.
+#   σ 4.5%↑ : +15% 익절이 저변동 종목에겐 5σ 라 사실상 안 닿는다 (σ3%↓ 수익청산 11%)
+#   12~14시  : 12·13시 신호 수익청산 52~54% vs 9~10시 28~31%, 14시 이후 17%
+#   시총 5천억~3조 : 44~46% (그 밖 29~32%)
+#   원인 '확실' 아님 : 공시·실적처럼 이미 다 알려진 급등은 20% — 알림 시점이 끝물
+#   100일 고점 바로 아래(-5~0%) 아님 : 매물대 — 10%
+# 다섯 다 맞은 23건은 수익청산 70%, 건당 +6.6% (표본이 작고 같은 데이터에서 찾은 조건 → 전진 검증 중).
+PUR_SD, PUR_MC = 0.045, (5e11, 3e12)
+
+
+def purity(r: dict, a: dict, mc: float | None) -> dict:
+    now = dt.datetime.now(KST)
+    hm = now.hour * 60 + now.minute
+    sd = r.get("sd_daily")
+    sd = float(sd) if sd is not None and sd == sd else None
+    px, hi = float(r.get("last") or 0.0), r.get("hi_long")
+    hd = (px / float(hi) - 1) if (px and hi) else None
+    conf = str(a.get("confidence") or "").lower()
+    conds = [("σ4.5%↑", sd is not None and sd >= PUR_SD),
+             ("12~14시", 12 * 60 <= hm < 14 * 60),
+             ("시총 5천억~3조", bool(mc) and PUR_MC[0] <= mc <= PUR_MC[1]),
+             ("원인 덜 알려짐", conf != "high"),
+             ("고점 직하 아님", hd is None or not (-0.05 < hd <= 0))]
+    warn = []
+    if hm >= 14 * 60:
+        warn.append("14시 이후 진입")
+    if conf == "high":
+        warn.append("원인이 이미 다 알려짐")
+    if hd is not None and -0.05 < hd <= 0:
+        warn.append("100일 고점 바로 아래")
+    if mc and mc > PUR_MC[1]:
+        warn.append("대형주 — +15% 어려움")
+    if sd is not None and sd < 0.03:
+        warn.append("저변동 — +15% 어려움")
+    return {"pur": sum(1 for _, ok in conds if ok),
+            "pur_hit": [n for n, ok in conds if ok],
+            "pur_miss": [n for n, ok in conds if not ok],
+            "pur_warn": warn, "hi_dist": round(hd * 100, 2) if hd is not None else None}
+
+
+def regime_note(market: str) -> dict | None:
+    """최근 5영업일(7일) 모의매매 청산의 수익청산 비율. 국면 참고용 — 10~12월 표본에서는
+    이 값(후행)이 다음 신호 성과를 예측하지 못했다. 그래서 판정에는 넣지 않고 보여 주기·기록만 한다."""
+    if market != "kr":
+        return None
+    try:
+        bk = json.load(open(os.path.join(STATE_DIR, "paper_book.json"), encoding="utf-8"))
+    except Exception:
+        return None
+    cut = time.time() - 7 * 86400
+    cl = [c for c in (bk.get("closed") or []) if float(c.get("exit_ts") or 0) >= cut
+          and c.get("exit_reason") in ("익절", "손절", "시간청산")]
+    if len(cl) < 5:
+        return {"n": len(cl)}
+    w = sum(1 for c in cl if float(c.get("ret_net_pct") or 0) > 0)
+    return {"n": len(cl), "wr": round(w / len(cl), 3),
+            "net": round(sum(float(c.get("ret_net_pct") or 0) for c in cl) / len(cl), 2)}
+
+
 def quality(r: dict, a: dict, market: str) -> dict:
     out: dict = {}
     pct = float(r.get("pct") or 0)
@@ -1585,6 +1649,7 @@ def quality(r: dict, a: dict, market: str) -> dict:
                  ("허가·승인/원인 확실", bool(_EVENT.search(cause)) or str(a.get("confidence")) == "high")]
         out["q"] = sum(1 for _, ok in conds if ok)
         out["q_hit"] = [n for n, ok in conds if ok]
+        out.update(purity(r, a, mc))
     if market == "us" and pct < 0 and mc and mc >= 2e9 and (vr is None or vr < 3):
         out["lc_oversold"] = True
     if market == "us" and pct > 0 and (not mc or mc < 2e9) and not r.get("core"):
@@ -1597,7 +1662,17 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
     tz = "KST" if market == "kr" else "ET"
     mark = {"high": "●●●", "medium": "●●○", "low": "●○○"}
     head = {"us": "US", "kr": "KR", "fut": "해외선물"}.get(market, market.upper())
-    out = [f"⚡ *{head} 급변동* — {now:%m-%d %H:%M} {tz}", "_자동 생성·미검증_", ""]
+    out = [f"⚡ *{head} 급변동* — {now:%m-%d %H:%M} {tz}", "_자동 생성·미검증_"]
+    top = [r for r in picks if (r.get("pur") or 0) >= 5]
+    if top:
+        out.append("💎 *순도 높은 신호: " + ", ".join(r.get("name") or r["ticker"] for r in top) + "*")
+    rg = _REGIME.get(market)
+    if rg and rg.get("wr") is not None:
+        tone = "순풍" if rg["wr"] >= 0.4 else ("역풍" if rg["wr"] <= 0.2 else "보통")
+        out.append(f"🌡 최근 5영업일 모의매매 수익청산 {rg['wr']:.0%} ({rg['n']}건, 건당 {rg['net']:+.1f}%) — {tone} _(참고)_")
+    out.append("")
+    # 순도 높은 것부터 보이게 (순서만 바꾼다 — 주문·기록은 원래 순서 그대로)
+    picks = sorted(picks, key=lambda r: -(r.get("pur") or 0)) if any(r.get("pur") is not None for r in picks) else picks
     for r in picks:
         a = attrib.get(r["ticker"], {})
         nm = r.get("name") or r["ticker"]
@@ -1613,7 +1688,16 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
         tg = f" `{r['trigger']}`" if r.get("trigger") else ""
         out.append(f"*{lab}*  {r['pct']:+.1f}%  ({' · '.join(bits)}){tg} "
                    f"{mark.get(str(a.get('confidence','')).lower(),'')}")
-        if r.get("q") is not None:
+        if r.get("pur") is not None:
+            n = int(r["pur"])
+            if n >= 5:
+                out.append("  💎 *순도 높음 5/5* — 이력상 D+1~2 안에 승부가 나는 유형")
+            else:
+                out.append(f"  {'🔷' if n == 4 else '▫️'} 순도 {n}/5"
+                           + (f"  (빠진 조건: {' · '.join(r.get('pur_miss') or [])})" if r.get("pur_miss") else ""))
+            if r.get("pur_warn"):
+                out.append(f"  ⚠️ 끝물 위험: {' · '.join(r['pur_warn'])}")
+        elif r.get("q") is not None:
             out.append(f"  품질 {'★' * r['q']}{'☆' * (5 - r['q'])}"
                        + (f"  ({' · '.join(r.get('q_hit') or [])})" if r.get("q_hit") else ""))
         if r.get("lc_oversold"):
@@ -1636,6 +1720,7 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
 
 # ── 실행 ─────────────────────────────────────────────────────────────────
 _BUDGET_SEEN: dict = {}
+_REGIME: dict = {}
 
 
 def mark_sent(st: dict, picks: list[dict], now: float | None = None, attrib: dict | None = None) -> None:
@@ -1689,6 +1774,10 @@ def scan_once(market: str, st: dict, universe: str,
     attrib.update(reuse)
     if reuse:
         log(f"귀인 재사용 {len(reuse)}건 (같은 날 재알림)")
+    try:
+        _REGIME[market] = regime_note(market)
+    except Exception:
+        _REGIME[market] = None
     for p in picks:
         try:
             p.update(quality(p, attrib.get(p["ticker"], {}), market))

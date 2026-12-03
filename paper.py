@@ -788,7 +788,7 @@ def offer(bk: dict, picks: list[dict], market: str) -> int:
             "code": p["ticker"], "name": p.get("name") or p["ticker"],
             "px": float(p.get("last") or 0.0), "sd": float(p.get("sd_daily") or 0.0),
             "pct": float(p.get("pct") or 0.0), "trigger": p.get("trigger") or "",
-            "market": market, "ts": ts, "q": p.get("q"),
+            "market": market, "ts": ts, "q": p.get("q"), "pur": p.get("pur"),
             "mcap": p.get("mcap"), "vol_ratio": p.get("vol_ratio")}
     # 만료된 제안은 흘려보낸다 (버튼을 눌러도 만료 안내만 나간다).
     cut = ts - 6 * 3600
@@ -890,7 +890,7 @@ def make_approver(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
             "sd": sd, "stop": stop, "stop_src": stop_src, "target": target,
             "trigger": pend.get("trigger") or "",
             "entry_pct": pend.get("pct"), "ord_no": o.get("ord_no", ""),
-            "delay_min": round(age, 1), "q": pend.get("q"),
+            "delay_min": round(age, 1), "q": pend.get("q"), "pur": pend.get("pur"),
             "mcap": pend.get("mcap"), "vol_ratio": pend.get("vol_ratio"),
             "auto": chat == "auto"}
 
