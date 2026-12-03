@@ -273,11 +273,13 @@ jobs:
 
   # 분석용 내보내기 (only=export). 공개 저장소라 기록을 그대로 올리면 누구나 받는다 →
   # 저장소에 둔 **공개키**(.github/export/analysis_pub.pem)로 암호화해서만 올린다.
-  # 개인키는 저장소 밖에만 있어 아티팩트를 받아도 풀 수 없다. 보존 1일, 받은 뒤 바로 삭제.
+  # 개인키는 저장소 밖에만 있어 암호문을 받아도 풀 수 없다. 받은 뒤 바로 브랜치 삭제.
   export:
     if: ${{ inputs.only == 'export' }}
     name: 분석용 암호화 내보내기
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -303,8 +305,12 @@ jobs:
           openssl pkeyutl -encrypt -pubin -inkey .github/export/analysis_pub.pem -pkeyopt rsa_padding_mode:oaep -in k.bin -out out/k.enc
           rm -f b.tgz k.bin
           ls -la out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: export-enc
-          path: out/
-          retention-days: 1
+      # 아티팩트는 blob 저장소 주소라 분석 세션에서 못 받는다 → 암호문만 임시 브랜치(export-enc)에 올림.
+      # 받은 쪽이 바로 브랜치를 지운다. 개인키 없이는 풀 수 없다.
+      - name: 암호문 임시 브랜치로
+        run: |
+          cd out
+          git init -q -b export-enc
+          git -c user.name=export -c user.email=export@users.noreply.github.com add .
+          git -c user.name=export -c user.email=export@users.noreply.github.com commit -qm "encrypted export"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" export-enc
