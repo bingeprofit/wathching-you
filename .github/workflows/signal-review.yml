@@ -101,7 +101,7 @@ jobs:
 
   review_kr:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != '1' && inputs.only != 'us' && inputs.only != 'chart' && inputs.only != 'tp' && inputs.only != 'export' }}
+    if: ${{ !cancelled() && needs.gate.outputs.skip != '1' && inputs.only != 'us' && inputs.only != 'chart' && inputs.only != 'tp' && inputs.only != 'export' && inputs.only != 'export-clean' }}
     name: 한국 신호 집계
     runs-on: ubuntu-24.04   # ubuntu-latest 는 10/19 부터 Ubuntu 26 — 고정
     timeout-minutes: 20
@@ -153,7 +153,7 @@ jobs:
   review_us:
     name: 미국 신호 집계
     needs: [gate, review_kr]
-    if: ${{ always() && needs.gate.outputs.skip != '1' && inputs.only != 'kr' && inputs.only != 'tp' && inputs.only != 'export' }}
+    if: ${{ always() && needs.gate.outputs.skip != '1' && inputs.only != 'kr' && inputs.only != 'tp' && inputs.only != 'export' && inputs.only != 'export-clean' }}
     runs-on: ubuntu-24.04   # ubuntu-latest 는 10/19 부터 Ubuntu 26 — 고정
     timeout-minutes: 20
     steps:
@@ -280,7 +280,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: 한국 상태 복원
@@ -314,3 +314,19 @@ jobs:
           git -c user.name=export -c user.email=export@users.noreply.github.com add .
           git -c user.name=export -c user.email=export@users.noreply.github.com commit -qm "encrypted export"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" export-enc
+      # 받아 갈 시간(15분)을 준 뒤 스스로 지운다 — 받는 쪽은 브랜치 삭제 권한이 없다.
+      - name: 15분 뒤 임시 브랜치 삭제
+        continue-on-error: true
+        run: |
+          sleep 900
+          git push -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" --delete export-enc
+
+  export_clean:
+    if: ${{ inputs.only == 'export-clean' }}
+    name: 내보내기 브랜치 삭제
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - run: git push -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" --delete export-enc || true
