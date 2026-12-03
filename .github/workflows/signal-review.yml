@@ -30,7 +30,7 @@ on:
         type: string
         default: ""
       only:
-        description: "한쪽만 집계 (kr / us / chart=비교 차트만 / tp=익절 수준 스캔, 비우면 둘 다)"
+        description: "한쪽만 집계 (kr / us / chart=비교 차트만 / tp=익절 수준 스캔 / export=분석용 암호화 내보내기, 비우면 둘 다)"
         type: string
         default: ""
       attach:
@@ -101,7 +101,7 @@ jobs:
 
   review_kr:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != '1' && inputs.only != 'us' && inputs.only != 'chart' && inputs.only != 'tp' }}
+    if: ${{ !cancelled() && needs.gate.outputs.skip != '1' && inputs.only != 'us' && inputs.only != 'chart' && inputs.only != 'tp' && inputs.only != 'export' }}
     name: 한국 신호 집계
     runs-on: ubuntu-24.04   # ubuntu-latest 는 10/19 부터 Ubuntu 26 — 고정
     timeout-minutes: 20
@@ -153,7 +153,7 @@ jobs:
   review_us:
     name: 미국 신호 집계
     needs: [gate, review_kr]
-    if: ${{ always() && needs.gate.outputs.skip != '1' && inputs.only != 'kr' && inputs.only != 'tp' }}
+    if: ${{ always() && needs.gate.outputs.skip != '1' && inputs.only != 'kr' && inputs.only != 'tp' && inputs.only != 'export' }}
     runs-on: ubuntu-24.04   # ubuntu-latest 는 10/19 부터 Ubuntu 26 — 고정
     timeout-minutes: 20
     steps:
@@ -270,3 +270,41 @@ jobs:
           KIS_APP_KEY:      ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET:   ${{ secrets.KIS_APP_SECRET }}
         run: python tp_scan.py --kr state_kr/signals.jsonl --us state/signals.jsonl --send
+
+  # 분석용 내보내기 (only=export). 공개 저장소라 기록을 그대로 올리면 누구나 받는다 →
+  # 저장소에 둔 **공개키**(.github/export/analysis_pub.pem)로 암호화해서만 올린다.
+  # 개인키는 저장소 밖에만 있어 아티팩트를 받아도 풀 수 없다. 보존 1일, 받은 뒤 바로 삭제.
+  export:
+    if: ${{ inputs.only == 'export' }}
+    name: 분석용 암호화 내보내기
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 한국 상태 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: intraday-kr-none-${{ github.run_id }}
+          restore-keys: intraday-kr-
+      - run: mv state state_kr || mkdir -p state_kr
+      - name: 미국 상태 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: intraday-us-none-${{ github.run_id }}
+          restore-keys: intraday-us-
+      - name: 암호화
+        run: |
+          mkdir -p out state
+          tar czf b.tgz --exclude='*token*' state_kr state
+          openssl rand -out k.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in b.tgz -out out/b.enc -pass file:k.bin
+          openssl pkeyutl -encrypt -pubin -inkey .github/export/analysis_pub.pem -pkeyopt rsa_padding_mode:oaep -in k.bin -out out/k.enc
+          rm -f b.tgz k.bin
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: export-enc
+          path: out/
+          retention-days: 1
