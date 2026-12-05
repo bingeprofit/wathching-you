@@ -879,6 +879,19 @@ def fmt_mcap_us(v) -> str:
     return f"${v / 1e6:,.0f}M"
 
 
+def fmt_mcap_kr(v) -> str:
+    """한국 시총(원) → '1.2조' / '5,300억'. 모르면 ''."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return ""
+    if not v or v != v:
+        return ""
+    if v >= 1e12:
+        return f"{v / 1e12:.1f}조" if v < 1e13 else f"{v / 1e12:,.0f}조"
+    return f"{v / 1e8:,.0f}억"
+
+
 def mcap_info(market: str, code: str) -> dict | None:
     """{mcap, type} 또는 None(목록에 없음). 목록을 못 받았으면 None."""
     if market not in _MCAP:
@@ -1724,7 +1737,7 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
                        f"{float(r['prev_alert_pct']):+.1f}% → 지금 {r['pct']:+.1f}%")
         # get(k, 기본값) 은 값이 빈 문자열일 때 기본값을 안 준다 → 빈 줄이 찍힌다
         out.append(f"  {a.get('cause') or '원인 미조회'}")
-        mct = fmt_mcap_us(r.get("mcap")) if market == "us" else ""
+        mct = fmt_mcap_us(r.get("mcap")) if market == "us" else (fmt_mcap_kr(r.get("mcap")) if market == "kr" else "")
         if a.get("context"):
             out.append(f"  ↳ {a['context']}" + (f" (시총 {mct})" if mct else ""))
         elif mct:
