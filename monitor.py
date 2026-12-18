@@ -1691,6 +1691,12 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
     mark = {"high": "●●●", "medium": "●●○", "low": "●○○"}
     head = {"us": "US", "kr": "KR", "fut": "해외선물"}.get(market, market.upper())
     out = [f"⚡ *{head} 급변동* — {now:%m-%d %H:%M} {tz}", "_자동 생성·미검증_"]
+    try:
+        il = index_line(market)
+    except Exception:
+        il = ""
+    if il:
+        out.append(il)
     top = [r for r in picks if (r.get("pur") or 0) >= 5]
     if top:
         out.append("💎 *순도 높은 신호: " + ", ".join(r.get("name") or r["ticker"] for r in top) + "*")
@@ -1747,6 +1753,65 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
                 out.append(f"  {s['url']}")
         out.append("")
     return "\n".join(out)
+
+
+# ── 시장 지수 (알림 머리에 한 줄) ─────────────────────────────────────────
+# 2026-12-18: 종목 급등락이 시장 전체 흐름인지 종목 고유인지 바로 보이게 지수를 같이 보낸다.
+#   한국: KIS 업종 현재가 (실시간) — 코스피 0001 · 코스닥 1001
+#   미국·해외선물: 야후 차트 API (지수는 실시간에 가깝다). 실패하면 KIS 해외 시세로 ETF(QQQ·SPY·IWM)를 대신 보여 준다.
+IDX_KR = [("0001", "코스피"), ("1001", "코스닥")]
+IDX_US = [("^IXIC", "나스닥", "QQQ", "NAS"), ("^GSPC", "S&P500", "SPY", "AMS"), ("^RUT", "러셀2000", "IWM", "AMS")]
+_INDEX: dict = {}           # market → (시각, 문자열)
+
+
+def _yahoo_last(sym: str) -> tuple[float, float] | None:
+    try:
+        r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(sym)}",
+                         params={"interval": "1m", "range": "1d"}, timeout=8,
+                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36"})
+        m = ((r.json().get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
+        last, prev = m.get("regularMarketPrice"), m.get("chartPreviousClose") or m.get("previousClose")
+        if last and prev:
+            return float(last), (float(last) / float(prev) - 1) * 100
+    except Exception:
+        pass
+    return None
+
+
+def _pc(x: float) -> str:
+    return f"{0.0 if abs(x) < 0.05 else x:+.1f}%"
+
+
+def index_line(market: str) -> str:
+    """'📊 코스피 5,242.1 (+0.8%) · 코스닥 1,034.5 (-0.3%)' — 60초 안에 다시 부르면 저장해 둔 값."""
+    hit = _INDEX.get(market)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    parts = []
+    if market == "kr":
+        api = kis_api()
+        for code, nm in IDX_KR:
+            q = api.index_kr(code) if api else None
+            if q:
+                parts.append(f"{nm} {q['last']:,.1f} ({_pc(q['chg_pct'])})")
+            else:
+                y = _yahoo_last({"0001": "^KS11", "1001": "^KQ11"}[code])
+                if y:
+                    parts.append(f"{nm} {y[0]:,.1f} ({_pc(y[1])})")
+    else:
+        api = None
+        for sym, nm, etf, ex in IDX_US:
+            y = _yahoo_last(sym)
+            if y:
+                parts.append(f"{nm} {y[0]:,.0f} ({_pc(y[1])})")
+                continue
+            api = api or kis_api()
+            q = api.price_os(ex, etf) if api else None
+            if q and q.get("prev_close"):
+                parts.append(f"{nm}({etf}) {_pc((q['last'] / q['prev_close'] - 1) * 100)}")
+    line = ("📊 " + " · ".join(parts)) if parts else ""
+    _INDEX[market] = (time.time(), line)
+    return line
 
 
 # ── 실행 ─────────────────────────────────────────────────────────────────

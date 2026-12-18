@@ -411,6 +411,11 @@ GitHub Actions 캐시는 날아갈 수 있습니다. 장부(`state/paper_book.js
 | 해외 일봉 | `/uapi/overseas-price/v1/quotations/dailyprice` | `HHDFS76240000` |
 | 해외선물 현재가 | `/uapi/overseas-futureoption/v1/quotations/inquire-price` | `HHDFC55010000` |
 | 해외선물 일봉 | `/uapi/overseas-futureoption/v1/quotations/daily-ccnl` | `HHDFC55020100` |
+| 국내 업종지수 현재가 | `/uapi/domestic-stock/v1/quotations/inquire-index-price` | `FHPUP02100000` |
+
+알림 머리의 지수 한 줄(📊)은 한국은 위 업종지수(0001 코스피·1001 코스닥, 실패 시 야후 `^KS11`·`^KQ11`),
+미국·해외선물은 야후 지수(`^IXIC`·`^GSPC`·`^RUT`, 실패 시 KIS 해외 시세로 QQQ·SPY·IWM 등락률)입니다.
+60초 동안 저장해 두고 다시 쓰며, 조회가 실패해도 알림은 지수 줄만 빠진 채 나갑니다.
 
 함정 하나: **해외 순위의 `GUBN` 은 1=상승률, 0=하락률로 국내와 반대**입니다.
 

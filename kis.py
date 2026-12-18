@@ -247,6 +247,19 @@ class KIS:
                 "volume": _f(o, "acml_vol"), "value": _f(o, "acml_tr_pbmn"),
                 "prev_close": _f(o, "stck_prpr") - _f(o, "prdy_vrss")}
 
+    def index_kr(self, code: str) -> dict | None:
+        """국내 업종(지수) 현재가. 0001 코스피 · 1001 코스닥 · 2001 코스피200. 실패 시 None."""
+        try:
+            j = self._get("/uapi/domestic-stock/v1/quotations/inquire-index-price", "FHPUP02100000",
+                          {"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": code})
+        except Exception:
+            return None
+        o = j.get("output") or {}
+        last = _f(o, "bstp_nmix_prpr")
+        if not o or last <= 0:
+            return None
+        return {"code": code, "last": last, "chg_pct": _f(o, "bstp_nmix_prdy_ctrt")}
+
     def stock_name(self, code: str) -> str | None:
         """종목 마스터에서 한글 종목명. 시세 응답에 이름이 없을 때의 최후 수단.
 
