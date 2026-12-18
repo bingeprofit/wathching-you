@@ -3,7 +3,7 @@
 키가 필요 없다 (2026-10-12 GitHub 러너에서 확인한 경로).
   시총 목록  한국 m.stock.naver.com/api/stocks/marketValue/{KOSPI|KOSDAQ}
              미국 api.stock.naver.com/stock/exchange/{NASDAQ|NYSE|AMEX}/marketValue
-             → {코드: {"mcap": 원 또는 달러, "type": stock|etf|etn}}
+             → {코드: {"mcap": 원 또는 달러, "type": stock|etf|etn, "ex": KOSPI|KOSDAQ|NASDAQ|NYSE|AMEX}}
              하루 한 번만 받아 state/mcap_{market}.json 에 둔다 (60초 루프·1시간 단발 모두 재사용).
   뉴스       m.stock.naver.com/api/news/stock/{코드}       (datetime YYYYMMDDHHMM, KST)
   공시       m.stock.naver.com/api/stock/{코드}/disclosure (datetime ISO)
@@ -56,7 +56,7 @@ def _fetch_kr() -> dict:
                     mc = float(str(s.get("marketValueRaw") or "").replace(",", ""))
                 except ValueError:
                     mc = None
-                out[str(s.get("itemCode"))] = {"mcap": mc, "type": s.get("stockEndType") or "stock"}
+                out[str(s.get("itemCode"))] = {"mcap": mc, "type": s.get("stockEndType") or "stock", "ex": mkt}
     return out
 
 
@@ -73,7 +73,7 @@ def _fetch_us() -> dict:
                     mc = float(str(s.get("marketValue") or "").replace(",", "")) * 1000   # 천 달러 단위
                 except ValueError:
                     mc = None
-                out[norm_us(s.get("symbolCode"))] = {"mcap": mc, "type": s.get("stockEndType") or "stock"}
+                out[norm_us(s.get("symbolCode"))] = {"mcap": mc, "type": s.get("stockEndType") or "stock", "ex": ex}
     return out
 
 
@@ -82,7 +82,8 @@ def load_mcap(market: str, state_dir: str, today: str, log=print) -> dict:
     p = os.path.join(state_dir, f"mcap_{market}.json")
     try:
         d = json.load(open(p))
-        if d.get("date") == today and d.get("rows"):
+        # v2 부터 상장 시장(ex)을 함께 둔다 — 그 전 캐시는 같은 날이라도 다시 받는다
+        if d.get("date") == today and d.get("rows") and d.get("v") == 2:
             return d["rows"]
     except Exception:
         pass
@@ -93,7 +94,7 @@ def load_mcap(market: str, state_dir: str, today: str, log=print) -> dict:
         return {}
     os.makedirs(state_dir, exist_ok=True)
     try:
-        json.dump({"date": today, "rows": rows}, open(p, "w"))
+        json.dump({"date": today, "v": 2, "rows": rows}, open(p, "w"))
     except Exception:
         pass
     log(f"시총 목록 {market}: {len(rows):,}종목 ({time.time() - t0:.0f}초)")
@@ -165,3 +166,35 @@ def kr_profile(code: str) -> dict:
         pass
     _PROFILE[code] = out
     return out
+
+
+def usdkrw(state_dir: str, log=print) -> float | None:
+    """원/달러 환율 — 미국 시총을 원화로 어림하는 데만 쓴다. 6시간 캐시, 받지 못하면 7일 안의 마지막 값."""
+    p = os.path.join(state_dir, "usdkrw.json")
+    try:
+        d = json.load(open(p))
+    except Exception:
+        d = {}
+    now = time.time()
+    if d.get("rate") and now - float(d.get("t") or 0) < 6 * 3600:
+        return float(d["rate"])
+    rate = None
+    try:
+        r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/KRW=X",
+                         params={"interval": "1d", "range": "5d"}, headers=UA, timeout=8)
+        m = ((r.json().get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
+        v = float(m.get("regularMarketPrice") or 0)
+        rate = v if 900 < v < 2500 else None
+    except Exception:
+        rate = None
+    if rate:
+        try:
+            os.makedirs(state_dir, exist_ok=True)
+            json.dump({"rate": rate, "t": now}, open(p, "w"))
+        except Exception:
+            pass
+        return rate
+    if d.get("rate") and now - float(d.get("t") or 0) < 7 * 86400:
+        return float(d["rate"])
+    log("원/달러 환율 조회 실패 — 미국 시총은 달러로만 표시")
+    return None

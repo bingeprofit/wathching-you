@@ -892,6 +892,38 @@ def fmt_mcap_kr(v) -> str:
     return f"{v / 1e8:,.0f}억"
 
 
+EX_KO = {"KOSPI": "코스피", "KOSDAQ": "코스닥", "KONEX": "코넥스",
+         "NASDAQ": "나스닥", "NYSE": "NYSE", "AMEX": "아멕스"}
+EXCD_EX = {"NAS": "NASDAQ", "NYS": "NYSE", "AMS": "AMEX"}
+_FX: dict = {}
+
+
+def mcap_label(r: dict, market: str) -> str:
+    """'코스닥, 시총 1,249억원' / '나스닥, 시총 $1.2B≈1.7조원'. 모르는 부분은 빼고, 다 모르면 ''."""
+    ex = r.get("ex") or (EXCD_EX.get(str(r.get("excd") or "").upper()) if market == "us" else None)
+    exn = EX_KO.get(str(ex or "").upper(), "")
+    mc = r.get("mcap")
+    mct = ""
+    if market == "kr":
+        mct = fmt_mcap_kr(mc)
+        mct = mct + "원" if mct else ""
+    elif market == "us":
+        mct = fmt_mcap_us(mc)
+        if mct:
+            if "rate" not in _FX:
+                try:
+                    import naver_ref as NR
+                    _FX["rate"] = NR.usdkrw(STATE_DIR, log)
+                except Exception:
+                    _FX["rate"] = None
+            fx = _FX.get("rate")
+            krw = fmt_mcap_kr(float(mc) * fx) if fx else ""
+            if krw:
+                mct += f"≈{krw}원"
+    parts = [x for x in (exn, f"시총 {mct}" if mct else "") if x]
+    return ", ".join(parts)
+
+
 def mcap_info(market: str, code: str) -> dict | None:
     """{mcap, type} 또는 None(목록에 없음). 목록을 못 받았으면 None."""
     if market not in _MCAP:
@@ -1663,6 +1695,8 @@ def quality(r: dict, a: dict, market: str) -> dict:
     mc = (mi or {}).get("mcap")
     if mc:
         out["mcap"] = mc
+    if (mi or {}).get("ex"):
+        out["ex"] = mi["ex"]
     vr = r.get("vol_ratio")
     vr = float(vr) if vr is not None and vr == vr else None
     if market == "kr" and pct > 0:
@@ -1743,11 +1777,15 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
                        f"{float(r['prev_alert_pct']):+.1f}% → 지금 {r['pct']:+.1f}%")
         # get(k, 기본값) 은 값이 빈 문자열일 때 기본값을 안 준다 → 빈 줄이 찍힌다
         out.append(f"  {a.get('cause') or '원인 미조회'}")
-        mct = fmt_mcap_us(r.get("mcap")) if market == "us" else (fmt_mcap_kr(r.get("mcap")) if market == "kr" else "")
+        # 회사 설명 뒤 괄호: 상장 시장 + 시총 (미국은 원화 어림 병기) — 2026-12-18
+        try:
+            mct = mcap_label(r, market) if market in ("kr", "us") else ""
+        except Exception:
+            mct = ""
         if a.get("context"):
-            out.append(f"  ↳ {a['context']}" + (f" (시총 {mct})" if mct else ""))
+            out.append(f"  ↳ {a['context']}" + (f" ({mct})" if mct else ""))
         elif mct:
-            out.append(f"  ↳ 시총 {mct}")
+            out.append(f"  ↳ {mct}")
         for s in (a.get("sources") or [])[:2]:
             if s.get("url"):
                 out.append(f"  {s['url']}")
