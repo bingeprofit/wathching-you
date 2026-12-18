@@ -109,10 +109,13 @@ jobs:
           print((t - d.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))
           PY
           )
+          # 대기열에서 '취소'된 VM 실행은 센 것으로 치지 않는다. 앞 잡이 길어 VM 실행이 대기 중일 때
+          # 이 백업 예약이 제시간에 들어오면 GitHub 가 대기 중이던 VM 실행을 취소한다 → 그걸 '이미 실행함'
+          # 으로 세면 둘 다 안 돈다 (2026-12-18 한국 오후 구간 누락).
           n=0
           if [ -n "$wf" ]; then
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?event=workflow_dispatch&created=%3E%3D$since&per_page=100" \
-                  --jq "[.workflow_runs[] | select(.display_title | endswith(\"⏰[$SLOT]\"))] | length") || n=0
+                  --jq "[.workflow_runs[] | select((.display_title | endswith(\"⏰[$SLOT]\")) and .conclusion != \"cancelled\")] | length") || n=0
           fi
           echo "직전 예약 시각($since) 이후 VM 정시 실행 [$SLOT]: ${n:-0}건"
           if [ "${n:-0}" -gt 0 ]; then
