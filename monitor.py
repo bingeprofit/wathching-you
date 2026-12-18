@@ -1787,29 +1787,38 @@ def index_line(market: str) -> str:
     hit = _INDEX.get(market)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
-    parts = []
+    parts, src = [], []
     if market == "kr":
         api = kis_api()
         for code, nm in IDX_KR:
             q = api.index_kr(code) if api else None
             if q:
-                parts.append(f"{nm} {q['last']:,.1f} ({_pc(q['chg_pct'])})")
+                parts.append(f"{nm} {q['last']:,.1f} ({_pc(q['chg_pct'])})"); src.append("KIS")
             else:
                 y = _yahoo_last({"0001": "^KS11", "1001": "^KQ11"}[code])
                 if y:
-                    parts.append(f"{nm} {y[0]:,.1f} ({_pc(y[1])})")
+                    parts.append(f"{nm} {y[0]:,.1f} ({_pc(y[1])})"); src.append("야후")
+                else:
+                    src.append("실패")
     else:
         api = None
         for sym, nm, etf, ex in IDX_US:
             y = _yahoo_last(sym)
             if y:
-                parts.append(f"{nm} {y[0]:,.0f} ({_pc(y[1])})")
+                parts.append(f"{nm} {y[0]:,.0f} ({_pc(y[1])})"); src.append("야후")
                 continue
             api = api or kis_api()
             q = api.price_os(ex, etf) if api else None
             if q and q.get("prev_close"):
-                parts.append(f"{nm}({etf}) {_pc((q['last'] / q['prev_close'] - 1) * 100)}")
+                parts.append(f"{nm}({etf}) {_pc((q['last'] / q['prev_close'] - 1) * 100)}"); src.append("ETF")
+            else:
+                src.append("실패")
     line = ("📊 " + " · ".join(parts)) if parts else ""
+    # 출처가 바뀔 때만 한 줄 (지수 값은 공개 시세라 가릴 것이 없지만 로그는 짧게)
+    sig = "/".join(src)
+    if _INDEX.get(market + ":src") != sig:
+        _INDEX[market + ":src"] = sig
+        log(f"지수 줄 출처: {sig}")
     _INDEX[market] = (time.time(), line)
     return line
 
@@ -2005,6 +2014,9 @@ def main():
 
     st = load_state(a.market)
     load_hist(a.market)
+    if a.market in ("kr", "us"):
+        try: index_line(a.market)        # 첫 회차에 지수 조회 경로를 확인해 로그에 남긴다
+        except Exception as e: log(f"지수 줄 확인 실패: {type(e).__name__}")
     if not a.loop_until:
         sent, nrows = scan_once(a.market, st, a.universe, ignore_hourly=a.force)
         paper_pump(a.market)
