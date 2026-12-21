@@ -1,0 +1,57 @@
+name: KIND 시장경보 전송
+
+# 비공개 저장소의 VM(kind_watch.yml)이 KIND 에서 새 시장경보·시장조치 공시를 모아 이 워크플로를 부른다
+# (KIND 는 호스티드 러너에 403). 입력은 공개 거래소 공시뿐이다. 우리 신호·관심종목과의 대조는 여기서만 한다.
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: "KIND 공시 목록 (JSON, VM 이 채움)"
+        type: string
+        required: true
+      label:
+        description: "회차 표시"
+        type: string
+        default: ""
+
+run-name: KIND 시장경보 ${{ inputs.label }}
+
+concurrency:
+  group: kind-alerts
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      # 장중 잡의 상태(알림 이력·모의 보유)를 읽기만 한다 — 저장하지 않는다
+      - name: 장중 상태 복원 (읽기 전용)
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: intraday-kr-${{ github.run_id }}
+          restore-keys: intraday-kr-
+      - name: KIND 상태 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: kind_state
+          key: kind-${{ github.run_id }}
+          restore-keys: kind-
+      - name: 텔레그램 전송
+        env:
+          TELEGRAM_TOKEN:   ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          KIND_ITEMS:       ${{ inputs.items }}
+        run: python kind_alerts.py
+      - name: KIND 상태 저장
+        if: always() && hashFiles('kind_state/*.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: kind_state
+          key: kind-${{ github.run_id }}

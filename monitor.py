@@ -1581,6 +1581,9 @@ def paper_auto(P, pk, bk: dict, buy: list[dict], market: str) -> list[str]:
         except Exception as e:
             log(f"자동주문 실패: {type(e).__name__} {str(e)[:100]}")
             continue
+        if m.startswith("⛔ 모의계좌 주문 불가 —"):      # 계좌 주문 불가 안내는 이미 한 번 나갔다
+            log("자동주문 건너뜀(모의계좌 주문 불가)")
+            continue
         # 현금 부족·보유 한도는 신호마다 같은 말이 반복된다 → 하루 한 번만 알리고 나머지는 로그로
         kind = "cash" if m.startswith("💸") else "cap" if m.startswith("동시 보유 한도") else ""
         if kind:
@@ -1772,6 +1775,13 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
             out.append("  🟢 대형주 과매도 — 이력상 5일 반등 우세 (거래량 적은 일회성 급락)")
         if r.get("chase_warn"):
             out.append("  ⚠️ 소형 급등 — 종가까지 버텨도 종가 추격은 이력상 불리")
+        if market == "kr":
+            try:
+                kn = kind_note(r["ticker"])
+            except Exception:
+                kn = ""
+            if kn:
+                out.append(f"  🚨 KIND {kn}")
         if r.get("prev_alert_pct") is not None:
             out.append(f"  🔁 오늘 {r.get('alert_n') or 2}번째 — 직전 알림 "
                        f"{float(r['prev_alert_pct']):+.1f}% → 지금 {r['pct']:+.1f}%")
@@ -1791,6 +1801,39 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
                 out.append(f"  {s['url']}")
         out.append("")
     return "\n".join(out)
+
+
+# ── KIND 시장경보 (종목 줄에 🚨) ─────────────────────────────────────────
+# 2026-12-21: 쏠림 뒤 꺾이는 데 거래소 시장경보(투자주의→경고 지정예고→지정→위험·정지)가 큰 변수라,
+# kind-alerts.yml 이 쌓아 둔 kind_state/kind_status.json(최근 30일)을 보고 해당 종목에 한 줄 붙인다.
+# 장중 잡 시작 때 캐시(kind-*)로 복원한다 — 시장경보는 전날 20:00 에 다음 날 적용분이 올라오므로 그걸로 충분하다.
+KIND_DIR = os.environ.get("KIND_DIR", "kind_state")
+KIND_SHORT = {"risk_pre": "위험 지정예고", "risk": "투자위험", "risk_off": "위험 해제", "halt_pre": "매매정지 예고",
+              "halt": "매매정지", "warn": "투자경고 지정", "warn_pre": "경고 지정예고", "warn_re": "경고 해제·재지정예고",
+              "warn_off": "경고 해제", "hot": "단기과열", "caution": "투자주의", "other": "시장조치"}
+_KIND: dict | None = None
+
+
+def kind_note(code: str, days: int = 14) -> str:
+    """'경고 지정예고 12/18 · 투자주의 12/17' — 최근 days 일, 최신 3건."""
+    global _KIND
+    if _KIND is None:
+        try:
+            _KIND = json.load(open(os.path.join(KIND_DIR, "kind_status.json")))
+        except Exception:
+            _KIND = {}
+    evs = _KIND.get(str(code).zfill(6)) or []
+    cut = f"{dt.datetime.now(KST).date() - dt.timedelta(days=days)}"
+    evs = sorted((e for e in evs if str(e.get("d", "")) >= cut), key=lambda e: e["d"], reverse=True)
+    out, seen = [], set()
+    for e in evs:
+        if e["k"] in seen:
+            continue
+        seen.add(e["k"])
+        out.append(f"{KIND_SHORT.get(e['k'], e['k'])} {e['d'][5:].replace('-', '/')}")
+        if len(out) >= 3:
+            break
+    return " · ".join(out)
 
 
 # ── 시장 지수 (알림 머리에 한 줄) ─────────────────────────────────────────

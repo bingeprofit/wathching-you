@@ -758,3 +758,15 @@ $20~40 수준으로 보입니다. 여기에 기존 일일 귀인이 월 $12 내�
 - KIS 공식 예제 저장소 — [koreainvestment/open-trading-api](https://github.com/koreainvestment/open-trading-api)
   (엔드포인트·tr_id·파라미터·응답 필드, 그리고 미국 실시간 무료 시세 명시)
 - [KIS Developers 포털](https://apiportal.koreainvestment.com/apiservice)
+
+## KIND 시장경보 (2026-12-21)
+쏠림 뒤 꺾이는 데 거래소 시장경보(투자주의 → 투자경고 지정예고 → 지정 → 투자위험·매매거래정지)가 큰 변수라
+Intraday trading 봇으로 받는다. KIND 는 GitHub 호스티드 러너에 403 이라, 비공개 저장소의 VM(`kind_watch.yml`)이
+매 거래일 20:12·20:30·20:50(낮 13:30·16:30) KST 에 새 공시를 모아 `kind-alerts.yml` 을 부른다(입력 = 공개 공시 목록).
+- `kind_alerts.py`: 유형별로 묶어 전송. 위험·정지·경고·단기과열은 종목마다 1·5·15일 등락률(네이버 일봉),
+  투자주의는 사유별 개수만(최근 10일 ⚡알림 🔔 · 모의 보유 💼 종목은 이름까지). 우선주 가격괴리율 단기과열은 개수만.
+- `kind_state/kind_status.json`(캐시 `kind-*`, 30일): 장중 잡이 복원해 해당 종목 알림에 `🚨 KIND 경고 지정예고 12/18` 줄.
+
+## 모의계좌 주문 불가 (40910000)
+상시모의투자 참가 기간이 끝나면 토큰·시세·잔고는 되고 주문만 `40910000` 으로 거부된다. 그날은 모든 모의 주문을 멈추고
+한 번만 알린다 (`state/paper_block.json`, 다음 날 첫 주문에서 다시 확인).

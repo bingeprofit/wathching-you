@@ -149,6 +149,14 @@ jobs:
           key: intraday-kr-${{ github.run_id }}
           restore-keys: intraday-kr-
 
+      # KIND 시장경보 상태 (kind-alerts.yml 이 저장) — 알림 종목에 🚨 줄을 붙이는 데만 쓴다 (읽기 전용)
+      - name: KIND 시장경보 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: kind_state
+          key: kind-${{ github.run_id }}
+          restore-keys: kind-
+
       - name: 구간 결정
         id: seg
         run: |

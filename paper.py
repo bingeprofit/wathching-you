@@ -29,6 +29,10 @@ TR_BUY, TR_SELL, TR_BAL = "VTTC0012U", "VTTC0011U", "VTTC8434R"
 TR_CCLD = "VTTC8001R"                    # 주식일별주문체결조회 (주문이 들어갔는지 확인)
 # 토큰이 죽었을 때 나오는 코드들. 캐시를 버리고 한 번 다시 받으면 된다.
 TOKEN_DEAD = {"EGW00123", "EGW00121", "EGW00105"}
+# 계좌 자체가 주문을 못 받는 상태 — 다시 보내도 같다. 12/21 09:01 부터 40910000(모의투자 주문이 불가한 계좌):
+# 한국투자증권 상시모의투자 참가 기간이 끝나면 토큰·시세·잔고는 되고 주문만 거부된다. 이걸 종목마다 30분마다
+# 다시 시도·알림하면 채팅이 실패 알림으로 덮인다 → 그날은 주문을 멈추고 한 번만 알린다 (다음 날 첫 주문에서 다시 확인).
+ACCOUNT_DEAD = {"40910000"}
 
 # ── 연결 재사용 ──────────────────────────────────────────────────────────
 # kis.py 와 같은 이유. 호출마다 새 연결을 열면 KIS 가 어느 선에서 응답 없이
@@ -185,6 +189,43 @@ class PaperKIS:
         self._bal_ofl: str | None = None      # 통하는 OFL_YN 값 (첫 조회에서 확정)
         self.last_err = ""                    # 마지막 주문 실패 사유 (텔레그램 회신용)
 
+    # ── 계좌 주문 불가(그날 하루) ────────────────────────────────────────
+    def _block_path(self) -> str:
+        return os.path.join(self.state_dir, "paper_block.json")
+
+    def blocked(self) -> dict | None:
+        """오늘 주문 불가로 판정됐으면 그 기록, 아니면 None."""
+        try:
+            b = json.load(open(self._block_path()))
+        except Exception:
+            return None
+        return b if b.get("date") == dt.datetime.now(KST).strftime("%Y%m%d") else None
+
+    def _set_block(self, code: str, msg: str) -> None:
+        b = self.blocked() or {"date": dt.datetime.now(KST).strftime("%Y%m%d"), "code": code,
+                               "msg": msg[:80], "noticed": False}
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            json.dump(b, open(self._block_path(), "w"), ensure_ascii=False)
+        except Exception:
+            pass
+
+    def block_notice(self) -> str | None:
+        """주문 불가 안내 — 하루 한 번만 문장을 돌려준다 (이미 알렸으면 None)."""
+        b = self.blocked()
+        if not b or b.get("noticed"):
+            return None
+        b["noticed"] = True
+        try:
+            json.dump(b, open(self._block_path(), "w"), ensure_ascii=False)
+        except Exception:
+            pass
+        return (f"⛔ *모의투자 계좌가 주문을 받지 않습니다* ({b.get('code')}: {b.get('msg')})\n"
+                "토큰·시세·잔고 조회는 되는데 주문만 거부 — 한국투자증권 *상시모의투자 참가 기간 만료* 때 나오는 응답입니다.\n"
+                "오늘은 모의 매수·익절·손절·시간청산 주문을 모두 멈추고, 내일 첫 주문 때 한 번 다시 확인합니다.\n"
+                "조치: 한국투자증권 홈페이지·앱 → 모의투자 → 상시모의투자 *참가 재신청* → KIS Developers 에서 모의계좌 연동 확인. "
+                "재신청으로 모의계좌 번호가 바뀌면 저장소 시크릿의 모의계좌 번호도 바꿔야 합니다.")
+
     # ── 토큰 ────────────────────────────────────────────────────────────
     def _token_path(self) -> str:
         return os.path.join(self.state_dir, "kis_paper_token.json")
@@ -305,6 +346,10 @@ class PaperKIS:
         성공하면 {"ord_no", "krx_fwdg_ord_orgno", "ord_tmd"}, 실패하면 None."""
         if qty < 1:
             return None
+        b = self.blocked()
+        if b:
+            self.last_err = f"모의계좌 주문 불가({b.get('code')}) — 오늘은 주문을 보내지 않습니다"
+            return None
         body = {"CANO": self.cano, "ACNT_PRDT_CD": self.prod, "PDNO": code,
                 "ORD_DVSN": ord_dvsn, "ORD_QTY": str(int(qty)),
                 "ORD_UNPR": str(int(price) if ord_dvsn == "00" else 0),
@@ -355,6 +400,8 @@ class PaperKIS:
                 return self.order(code, qty, side, ord_dvsn, price, _retry=_retry,
                                   _throttle=_throttle + 1)
             self.last_err = self._fail(f"주문({side})", r, j)
+            if str(j.get("msg_cd") or "") in ACCOUNT_DEAD:
+                self._set_block(str(j.get("msg_cd")), str(j.get("msg1") or ""))
             return None
         o = j.get("output") or {}
         return {"ord_no": o.get("ODNO") or "", "org": o.get("KRX_FWDG_ORD_ORGNO") or "",
@@ -861,6 +908,9 @@ def make_approver(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
 
         pk.last_err = ""
         o = pk.order(code, qty, "buy", ord_dvsn=str(cfg.get("PAPER_ORD_DVSN") or "01"))
+        if not o and pk.blocked():
+            # 하루 한 번은 자세한 안내, 그 뒤엔 짧은 한 줄 (자동주문 루프는 이 한 줄을 알리지 않고 건너뜀)
+            return pk.block_notice() or "⛔ 모의계좌 주문 불가 — 오늘은 주문하지 않습니다"
         if not o:
             why = pk.last_err or "사유 불명 — Actions 로그를 확인하세요"
             return (f"❌ *{pend['name']}* {qty:,}주 @ {px:,.0f}원 주문 실패\n"
@@ -1133,6 +1183,12 @@ def check_exits(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
             sell_q = min(sell_q, int(sellable))
         pk.last_err = ""
         o = pk.order(code, sell_q, "sell")
+        if not o and pk.blocked():
+            n = pk.block_notice()
+            if n:
+                msgs.append(n)
+            log(f"{p.get('name', code)} {reason} 주문 보류 (모의계좌 주문 불가)")
+            continue
         if not o:
             err = pk.last_err or ""
             log(f"{p.get('name', code)} {reason} 주문 실패" + (f" ({err})" if err else ""))
