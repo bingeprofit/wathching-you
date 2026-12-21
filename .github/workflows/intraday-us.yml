@@ -144,7 +144,8 @@ jobs:
           KIS_APP_KEY:            ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET:         ${{ secrets.KIS_APP_SECRET }}
           # ── 미국 모의 자동주문 (12/21~, paper_us.py) — 상승 급변 알림과 동시에 지정가(현재가 +1%) 매수 ──
-          # 국내·해외 반반(2.5억 ≈ $172k): 건당 $4,300 × 동시 40종목. 청산 규칙은 국내와 같음.
+          # 국내·해외 반반(2.5억 ≈ $172k): 건당 $4,300 × 동시 40종목. 손절 −1.5σ · 시간청산 T+5, 익절은 걸지 않음
+          # (미국 신호는 소수 대박이 평균을 만든다 — 시뮬레이션의 가장 나은 규칙을 실제 체결로 앞으로 검증).
           KIS_PAPER_APP_KEY:      ${{ secrets.KIS_PAPER_APP_KEY }}
           KIS_PAPER_APP_SECRET:   ${{ secrets.KIS_PAPER_APP_SECRET }}
           KIS_PAPER_ACCOUNT:      ${{ secrets.KIS_PAPER_ACCOUNT }}
@@ -154,7 +155,7 @@ jobs:
           MAX_POSITIONS_US:  "40"
           HOLD_DAYS:         "5"
           STOP_SD:           "1.5"
-          TAKE_PROFIT_PCT:   "15.0"
+          TAKE_PROFIT_PCT:   "0"      # 12/21 익절 없음 — 신호 집계(n=649) 익절 없이 손절+T+5 가 +2.6~+4.5%, +15% 익절은 −0.77%
           ROUND_TRIP_PCT_US: "0.25"
           # 관심종목은 Variables 가 아니라 Secrets 로. 공개 저장소에서는 Variables 가
           # 로그에 평문으로 남는다. 비워 두면 monitor.py 의 기본 목록을 쓴다.
@@ -234,7 +235,8 @@ jobs:
           KIS_APP_KEY:            ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET:         ${{ secrets.KIS_APP_SECRET }}
           # ── 미국 모의 자동주문 (12/21~, paper_us.py) — 상승 급변 알림과 동시에 지정가(현재가 +1%) 매수 ──
-          # 국내·해외 반반(2.5억 ≈ $172k): 건당 $4,300 × 동시 40종목. 청산 규칙은 국내와 같음.
+          # 국내·해외 반반(2.5억 ≈ $172k): 건당 $4,300 × 동시 40종목. 손절 −1.5σ · 시간청산 T+5, 익절은 걸지 않음
+          # (미국 신호는 소수 대박이 평균을 만든다 — 시뮬레이션의 가장 나은 규칙을 실제 체결로 앞으로 검증).
           KIS_PAPER_APP_KEY:      ${{ secrets.KIS_PAPER_APP_KEY }}
           KIS_PAPER_APP_SECRET:   ${{ secrets.KIS_PAPER_APP_SECRET }}
           KIS_PAPER_ACCOUNT:      ${{ secrets.KIS_PAPER_ACCOUNT }}
@@ -244,7 +246,7 @@ jobs:
           MAX_POSITIONS_US:  "40"
           HOLD_DAYS:         "5"
           STOP_SD:           "1.5"
-          TAKE_PROFIT_PCT:   "15.0"
+          TAKE_PROFIT_PCT:   "0"      # 12/21 익절 없음 — 신호 집계(n=649) 익절 없이 손절+T+5 가 +2.6~+4.5%, +15% 익절은 −0.77%
           ROUND_TRIP_PCT_US: "0.25"
           US_WATCHLIST:           ${{ secrets.US_WATCHLIST }}
           QUIET_LOG:     "1"

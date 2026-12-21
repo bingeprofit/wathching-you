@@ -222,8 +222,9 @@ def auto_buy(pos: PaperOS, bk: dict, picks: list[dict], cfg: dict, log=print) ->
                      "sd": sd, "stop": stop, "stop_src": src, "target": tgt, "entry_date": today,
                      "entry_ts": time.time(), "odno": o.get("ord_no"), "pct_at_alert": p.get("pct"),
                      "pur": p.get("pur")}
+        tp_txt = f"익절 ${tgt:,.2f}" if tgt else "익절 없음"
         out.append(f"✅ *{sym}* 매수 접수 {qty:,}주 @ ${lim:,.2f} 지정가 (약 ${qty * lim:,.0f})\n"
-                   f"익절 ${tgt:,.2f} · 손절 ${stop:,.2f} ({src}) · 시간청산 T+{cfg.get('HOLD_DAYS', 5)}")
+                   f"{tp_txt} · 손절 ${stop:,.2f} ({src}) · 시간청산 T+{cfg.get('HOLD_DAYS', 5)}")
     return out
 
 
