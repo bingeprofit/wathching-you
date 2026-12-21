@@ -144,14 +144,14 @@ jobs:
           KIS_APP_KEY:            ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET:         ${{ secrets.KIS_APP_SECRET }}
           # ── 미국 모의 자동주문 (12/21~, paper_us.py) — 상승 급변 알림과 동시에 지정가(현재가 +1%) 매수 ──
-          # 국내·해외 반반(2.5억 ≈ $172k): 건당 $4,300 × 동시 40종목. 손절 −1.5σ · 시간청산 T+5, 익절은 걸지 않음
+          # 모의계좌 달러 $100,000(원화 5억과 별도): 건당 $2,400 × 동시 40종목. 손절 −1.5σ · 시간청산 T+5, 익절은 걸지 않음
           # (미국 신호는 소수 대박이 평균을 만든다 — 시뮬레이션의 가장 나은 규칙을 실제 체결로 앞으로 검증).
           KIS_PAPER_APP_KEY:      ${{ secrets.KIS_PAPER_APP_KEY }}
           KIS_PAPER_APP_SECRET:   ${{ secrets.KIS_PAPER_APP_SECRET }}
           KIS_PAPER_ACCOUNT:      ${{ secrets.KIS_PAPER_ACCOUNT }}
           PAPER_TRADING:     "1"
           PAPER_US:          "1"
-          PAPER_ORDER_USD:   "4300"
+          PAPER_ORDER_USD:   "2400"   # 12/21 점검: 달러 풀이 원화와 따로 $100,000 (통합증거금 미신청) → $2,400 × 40 = $96k
           MAX_POSITIONS_US:  "40"
           HOLD_DAYS:         "5"
           STOP_SD:           "1.5"
@@ -235,14 +235,14 @@ jobs:
           KIS_APP_KEY:            ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET:         ${{ secrets.KIS_APP_SECRET }}
           # ── 미국 모의 자동주문 (12/21~, paper_us.py) — 상승 급변 알림과 동시에 지정가(현재가 +1%) 매수 ──
-          # 국내·해외 반반(2.5억 ≈ $172k): 건당 $4,300 × 동시 40종목. 손절 −1.5σ · 시간청산 T+5, 익절은 걸지 않음
+          # 모의계좌 달러 $100,000(원화 5억과 별도): 건당 $2,400 × 동시 40종목. 손절 −1.5σ · 시간청산 T+5, 익절은 걸지 않음
           # (미국 신호는 소수 대박이 평균을 만든다 — 시뮬레이션의 가장 나은 규칙을 실제 체결로 앞으로 검증).
           KIS_PAPER_APP_KEY:      ${{ secrets.KIS_PAPER_APP_KEY }}
           KIS_PAPER_APP_SECRET:   ${{ secrets.KIS_PAPER_APP_SECRET }}
           KIS_PAPER_ACCOUNT:      ${{ secrets.KIS_PAPER_ACCOUNT }}
           PAPER_TRADING:     "1"
           PAPER_US:          "1"
-          PAPER_ORDER_USD:   "4300"
+          PAPER_ORDER_USD:   "2400"   # 12/21 점검: 달러 풀이 원화와 따로 $100,000 (통합증거금 미신청) → $2,400 × 40 = $96k
           MAX_POSITIONS_US:  "40"
           HOLD_DAYS:         "5"
           STOP_SD:           "1.5"
