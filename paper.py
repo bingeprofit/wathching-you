@@ -34,6 +34,12 @@ TOKEN_DEAD = {"EGW00123", "EGW00121", "EGW00105"}
 # 다시 시도·알림하면 채팅이 실패 알림으로 덮인다 → 그날은 주문을 멈추고 한 번만 알린다 (다음 날 첫 주문에서 다시 확인).
 ACCOUNT_DEAD = {"40910000"}
 
+
+def account_dead(code: str, msg: str = "") -> bool:
+    """계좌 단위로 모든 주문이 막히는 응답인가. 40910000(참가 기간 만료) 과
+    OPSQ2000 INVALID_CHECK_ACNO(계좌가 이 앱키에 연결 안 됨 — 12/21 새 모의계좌로 바꾼 직후)."""
+    return code in ACCOUNT_DEAD or (code == "OPSQ2000" and "ACNO" in (msg or "").upper())
+
 # ── 연결 재사용 ──────────────────────────────────────────────────────────
 # kis.py 와 같은 이유. 호출마다 새 연결을 열면 KIS 가 어느 선에서 응답 없이
 # 연결을 끊는다. 테스트가 requests 를 갈아끼운 경우에는 그대로 통과시킨다.
@@ -222,6 +228,12 @@ class PaperKIS:
             json.dump(b, open(self._block_path(), "w"), ensure_ascii=False)
         except Exception:
             pass
+        if b.get("code") == "OPSQ2000":
+            return (f"⛔ *모의계좌가 앱키에 연결돼 있지 않습니다* ({b.get('code')}: {b.get('msg')})\n"
+                    "토큰은 발급되는데 계좌 조회·주문이 거부됩니다 — 새 모의계좌를 지금 앱키에 연결해야 합니다.\n"
+                    "오늘은 모의 주문을 모두 멈추고, 내일 첫 주문 때 다시 확인합니다.\n"
+                    "조치: KIS Developers → 모의투자 앱키를 새 계좌로 발급(또는 계좌 연결) → 저장소 시크릿 "
+                    "KIS\\_PAPER\\_APP\\_KEY / KIS\\_PAPER\\_APP\\_SECRET 교체.")
         return (f"⛔ *모의투자 계좌가 주문을 받지 않습니다* ({b.get('code')}: {b.get('msg')})\n"
                 "토큰·시세·잔고 조회는 되는데 주문만 거부 — 한국투자증권 *상시모의투자 참가 기간 만료* 때 나오는 응답입니다.\n"
                 "오늘은 모의 매수·익절·손절·시간청산 주문을 모두 멈추고, 내일 첫 주문 때 한 번 다시 확인합니다.\n"
@@ -402,7 +414,7 @@ class PaperKIS:
                 return self.order(code, qty, side, ord_dvsn, price, _retry=_retry,
                                   _throttle=_throttle + 1)
             self.last_err = self._fail(f"주문({side})", r, j)
-            if str(j.get("msg_cd") or "") in ACCOUNT_DEAD:
+            if account_dead(str(j.get("msg_cd") or ""), str(j.get("msg1") or "")):
                 self._set_block(str(j.get("msg_cd")), str(j.get("msg1") or ""))
             return None
         o = j.get("output") or {}

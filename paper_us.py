@@ -99,7 +99,7 @@ class PaperOS:
                 time.sleep(1.0 + _throttle)
                 return self.order(excd, symb, qty, side, price, _retry=_retry, _throttle=_throttle + 1)
             self.last_err = pk._fail(f"미국 주문({side})", r, j)
-            if mc in P.ACCOUNT_DEAD:
+            if P.account_dead(mc, str(j.get("msg1") or "")):
                 pk._set_block(mc, str(j.get("msg1") or ""))
             return None
         o = j.get("output") or {}
