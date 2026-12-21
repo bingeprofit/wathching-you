@@ -2317,7 +2317,9 @@ def paper_probe() -> None:
     try:
         import paper_us as PU
         po = PU.PaperOS(pk)
+        time.sleep(1.5)                                  # 모의 서버 초당 한도 — 국내 조회 직후라 잠깐 쉰다
         bp = po.buy_power("NAS", "AAPL", 200.0)
+        time.sleep(1.0)
         bo = po.balance()
         log(f"해외(미국) — 주문가능 외화 {('$' + format(bp, ',.0f')) if bp is not None else '조회 실패'}, "
             f"보유 {len(bo) if bo is not None else '조회 실패'}"

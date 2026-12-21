@@ -59,6 +59,22 @@ def _rnd(x: float) -> float:
     return round(x, 2) if x >= 1 else round(x, 4)
 
 
+def _get(pk, path: str, tr: str, params: dict, what: str):
+    """모의 GET — 초당 거래건수 초과(EGW00201)는 잠깐 쉬고 다시 (모의 서버 한도가 빡빡하다, 12/21 점검에서 확인)."""
+    for a in range(4):
+        r = P.http("get", f"{P.PAPER_BASE}{path}", timeout=15, params=params, headers=pk._headers(tr))
+        try:
+            j = r.json()
+        except Exception:
+            j = {}
+        if str(j.get("msg_cd") or "") == "EGW00201" and a < 3:
+            time.sleep(1.1 * (a + 1)); continue
+        if str(j.get("msg_cd") or "") in P.TOKEN_DEAD and a == 0:
+            pk._clear_token(); continue
+        return r, j
+    return r, j
+
+
 class PaperOS:
     """해외주식 모의 주문·잔고. 인증과 실패 처리는 paper.PaperKIS 를 빌려 쓴다."""
 
@@ -114,11 +130,9 @@ class PaperOS:
         pk, out = self.pk, {}
         for ex in ("NASD", "NYSE", "AMEX"):
             try:
-                r = P.http("get", f"{P.PAPER_BASE}/uapi/overseas-stock/v1/trading/inquire-balance", timeout=15,
-                           params={"CANO": pk.cano, "ACNT_PRDT_CD": pk.prod, "OVRS_EXCG_CD": ex,
-                                   "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""},
-                           headers=pk._headers(TR_BAL))
-                j = r.json()
+                r, j = _get(pk, "/uapi/overseas-stock/v1/trading/inquire-balance", TR_BAL,
+                            {"CANO": pk.cano, "ACNT_PRDT_CD": pk.prod, "OVRS_EXCG_CD": ex,
+                             "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""}, "잔고")
             except Exception as e:
                 pk.log(f"미국 모의 잔고 조회 실패({ex}): {type(e).__name__}")
                 return None
@@ -133,7 +147,7 @@ class PaperOS:
                     "qty": q, "sellable": int(float(o.get("ord_psbl_qty") or 0)),
                     "avg": float(o.get("pchs_avg_pric") or 0), "now": float(o.get("now_pric2") or 0),
                     "excd": str(o.get("ovrs_excg_cd") or ex)}
-            time.sleep(0.3)
+            time.sleep(0.6)
         self._bal = (time.time(), out)
         return out
 
@@ -141,11 +155,9 @@ class PaperOS:
         """주문가능 외화(달러). 실패하면 None."""
         pk = self.pk
         try:
-            r = P.http("get", f"{P.PAPER_BASE}/uapi/overseas-stock/v1/trading/inquire-psamount", timeout=15,
-                       params={"CANO": pk.cano, "ACNT_PRDT_CD": pk.prod, "OVRS_EXCG_CD": EXCG.get(excd, excd),
-                               "OVRS_ORD_UNPR": _px(price), "ITEM_CD": symb},
-                       headers=pk._headers(TR_PSA))
-            j = r.json()
+            r, j = _get(pk, "/uapi/overseas-stock/v1/trading/inquire-psamount", TR_PSA,
+                        {"CANO": pk.cano, "ACNT_PRDT_CD": pk.prod, "OVRS_EXCG_CD": EXCG.get(excd, excd),
+                         "OVRS_ORD_UNPR": _px(price), "ITEM_CD": symb}, "매수가능")
         except Exception:
             return None
         if r.status_code != 200 or str(j.get("rt_cd", "1")) != "0":
