@@ -138,6 +138,12 @@ CFG = {
     # 승인 대기·누락 없이 상승 신호 전체의 표본을 쌓는 편이 검증에 낫다.
     "PAPER_AUTO":       env("PAPER_AUTO", "0") == "1",
     "PAPER_ORDER_KRW":  int(env("PAPER_ORDER_KRW", "10000000")),
+    # 미국 모의 자동주문 (2026-12-21~, paper_us.py). 상시모의투자 '국내+해외' 재신청으로 미국도 주문 가능.
+    "PAPER_US":         env("PAPER_US", "0") == "1",
+    "PAPER_ORDER_USD":  float(env("PAPER_ORDER_USD", "4300")),
+    "MAX_POSITIONS_US": int(env("MAX_POSITIONS_US", "40")),
+    "US_LIMIT_SLIP_PCT": float(env("US_LIMIT_SLIP_PCT", "1.0")),   # 모의 해외는 지정가만 — 현재가 ±1% 에 낸다
+    "ROUND_TRIP_PCT_US": float(env("ROUND_TRIP_PCT_US", "0.25")),
     "APPROVE_TTL_MIN":  int(env("APPROVE_TTL_MIN", "15")),
     "HOLD_DAYS":        int(env("HOLD_DAYS", "5")),      # 시간청산: T+N 영업일
     "STOP_SD":          float(env("STOP_SD", "1.5")),    # 손절: 진입가 -N×일간σ
@@ -1452,6 +1458,8 @@ _PAPER: dict = {}
 def paper_on(market: str) -> bool:
     """한국장에서만 버튼을 단다. 미국 알림이 오는 시간엔 주무시므로 승인이
     불가능하고, 만료만 쌓여 데이터가 지저분해진다."""
+    if market == "us":
+        return bool(CFG["PAPER"]) and bool(CFG["PAPER_US"])
     return bool(CFG["PAPER"]) and market == "kr"
 
 
@@ -1490,6 +1498,14 @@ def paper_ctx():
     try:
         pk = P.PaperKIS(key, sec, acct, state_dir=STATE_DIR, log=log)
         _PAPER["pk"], _PAPER["bk"] = pk, P.load_book(STATE_DIR)
+        try:
+            api = kis_api()
+            m = P.switch_account(pk, _PAPER["bk"], (lambda c: api.price(c)) if api else (lambda c: None), log, "국내")
+            if m:
+                P.save_book(STATE_DIR, _PAPER["bk"], log)
+                _tg_text(m)
+        except Exception as e:
+            log(f"계좌 교체 확인 실패: {type(e).__name__} {str(e)[:80]}")
     except Exception as e:
         log(f"모의투자 초기화 실패 → 반자동 비활성: {type(e).__name__} {str(e)[:100]}")
         _PAPER["pk"] = _PAPER["bk"] = None
@@ -1521,12 +1537,97 @@ def paper_log(bk: dict):
     return plog
 
 
+def _tg_text(text: str) -> None:
+    tok, cid = env("TELEGRAM_TOKEN"), env("TELEGRAM_CHAT_ID")
+    if not (tok and cid and text):
+        return
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
+                          data={"chat_id": cid, "text": text[:4000], "parse_mode": "Markdown"})
+        if not r.ok:
+            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
+                          data={"chat_id": cid, "text": text.replace("*", "")[:4000]})
+    except Exception as e:
+        log(f"텔레그램 전송 실패: {type(e).__name__}")
+
+
+def paper_ctx_us():
+    """(PaperOS, 미국 장부). 준비가 안 됐으면 (None, None)."""
+    if "pos_us" in _PAPER:
+        return _PAPER["pos_us"], _PAPER["bk_us"]
+    _PAPER["pos_us"] = _PAPER["bk_us"] = None
+    P = _paper_mod()
+    key, sec, acct = env("KIS_PAPER_APP_KEY"), env("KIS_PAPER_APP_SECRET"), env("KIS_PAPER_ACCOUNT")
+    if P is None or not (key and sec and acct):
+        log("미국 모의투자 키/계좌 미설정 → 미국 자동주문 비활성 (알림·로깅은 그대로)")
+        return None, None
+    try:
+        import paper_us as PU
+        pk = P.PaperKIS(key, sec, acct, state_dir=STATE_DIR, log=log)
+        bk = PU.load_book(STATE_DIR)
+        api = kis_api()
+        m = P.switch_account(pk, bk, (lambda c: (api.price_os((bk["positions"].get(c) or {}).get("excd") or "NAS", c)
+                                                 if api else None)), log, "미국")
+        if m:
+            PU.save_book(STATE_DIR, bk, log)
+            _tg_text(m)
+        _PAPER["pos_us"], _PAPER["bk_us"] = PU.PaperOS(pk), bk
+    except Exception as e:
+        log(f"미국 모의투자 초기화 실패 → 미국 자동주문 비활성: {type(e).__name__} {str(e)[:100]}")
+    return _PAPER["pos_us"], _PAPER["bk_us"]
+
+
+def paper_pump_us() -> None:
+    """미국 모의 포지션 청산 확인 — 루프 매 회차."""
+    if not market_open("us"):                    # 장 밖에서는 지정가가 다음 날로 넘어가거나 거절된다
+        return
+    pos, bk = paper_ctx_us()
+    if not pos:
+        return
+    import paper_us as PU
+    api = kis_api()
+    price_fn = (lambda ex, s: api.price_os(ex, s)) if api else (lambda ex, s: None)
+    try:
+        for m in PU.check_exits(pos, bk, price_fn, CFG, log):
+            _tg_text("🤖 *미국 모의*\n" + m)
+    except Exception as e:
+        log(f"미국 모의 청산 처리 실패: {type(e).__name__} {str(e)[:150]}")
+    PU.save_book(STATE_DIR, bk, log)
+
+
+def paper_auto_us(buy: list[dict]) -> list[str]:
+    pos, bk = paper_ctx_us()
+    if not pos:
+        return []
+    import paper_us as PU
+    # ETF·ETN 은 뺀다 (한국과 같음 — 신호 검증 대상은 개별 종목). 시총 목록에서 형태를 본다.
+    keep = []
+    for p in buy:
+        try:
+            mi = mcap_info("us", p["ticker"]) or {}
+        except Exception:
+            mi = {}
+        if str(mi.get("type") or "stock") != "stock":
+            continue
+        keep.append(p)
+    try:
+        out = PU.auto_buy(pos, bk, keep, CFG, log)
+    except Exception as e:
+        log(f"미국 자동주문 실패: {type(e).__name__} {str(e)[:120]}")
+        out = []
+    PU.save_book(STATE_DIR, bk, log)
+    return out
+
+
 def paper_pump(market: str) -> None:
     """승인 버튼 수거 + 자동 청산. 루프 매 회차에 부른다.
 
     webhook 없이 getUpdates 로 돌기 때문에 서버를 따로 띄울 필요가 없다.
     대신 승인이 한 박자 늦는다 — 알림, 버튼, 다음 스캔."""
     if not paper_on(market):
+        return
+    if market == "us":
+        paper_pump_us()
         return
     try:
         pk, bk = paper_ctx()
@@ -1973,7 +2074,14 @@ def scan_once(market: str, st: dict, universe: str,
     # 버튼을 붙이다 실패하더라도 알림 자체는 반드시 나가야 한다.
     # 반자동은 부가 기능이고, 급변을 알려 주는 것이 이 시스템의 본래 일이다.
     markup, auto_msgs = "", []
-    if paper_on(market):
+    if paper_on(market) and market == "us":
+        try:
+            buy = [p for p in picks if float(p.get("pct") or 0) > 0]
+            if buy:
+                auto_msgs = paper_auto_us(buy)
+        except Exception as e:
+            log(f"미국 자동주문 처리 실패(알림은 그대로 발송): {type(e).__name__} {str(e)[:100]}")
+    elif paper_on(market):
         try:
             pk, bk = paper_ctx()
             P = _paper_mod()
@@ -1994,7 +2102,7 @@ def scan_once(market: str, st: dict, universe: str,
     if auto_msgs:
         tok, cid = env("TELEGRAM_TOKEN"), env("TELEGRAM_CHAT_ID")
         if tok and cid:
-            txt = "🤖 *모의 자동주문*\n" + "\n\n".join(auto_msgs)
+            txt = ("🤖 *미국 모의 자동주문*\n" if market == "us" else "🤖 *모의 자동주문*\n") + "\n\n".join(auto_msgs)
             try:
                 r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
                                   data={"chat_id": cid, "text": txt[:4000], "parse_mode": "Markdown"})
@@ -2144,7 +2252,7 @@ def main():
     save_state(a.market, st)
     tail = ""
     if paper_on(a.market):
-        _, bk = paper_ctx()
+        _, bk = paper_ctx_us() if a.market == "us" else paper_ctx()
         if bk is not None:
             tail = f", 보유 {len(bk.get('positions') or {})}종목"
     log(f"루프 종료 — {n}회 스캔, 알림 {sent}건{tail}")
@@ -2206,6 +2314,16 @@ def paper_probe() -> None:
         (f", 주문가능현금 {cash:,.0f}원" if cash is not None else ""))
     for c, v in list(bal.items())[:10]:
         log(f"  {c} {v['qty']:,}주 @ {v['avg']:,.0f} ({v['pnl_pct']:+.2f}%)")
+    try:
+        import paper_us as PU
+        po = PU.PaperOS(pk)
+        bp = po.buy_power("NAS", "AAPL", 200.0)
+        bo = po.balance()
+        log(f"해외(미국) — 주문가능 외화 {('$' + format(bp, ',.0f')) if bp is not None else '조회 실패'}, "
+            f"보유 {len(bo) if bo is not None else '조회 실패'}"
+            + ("" if bo is not None else " (해외주식 모의 미신청이거나 이 계좌가 앱키에 연결 안 됨)"))
+    except Exception as e:
+        log(f"해외 점검 실패: {type(e).__name__} {str(e)[:80]}")
     bk = P.load_book(STATE_DIR)
     log(f"장부 — 대기 {len(bk.get('pending') or {})}건, "
         f"보유 {len(bk.get('positions') or {})}종목, "

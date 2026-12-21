@@ -199,11 +199,13 @@ class PaperKIS:
             b = json.load(open(self._block_path()))
         except Exception:
             return None
+        if b.get("acct") and b["acct"] != self.cano:      # 계좌를 바꿨으면 예전 계좌의 차단은 무효
+            return None
         return b if b.get("date") == dt.datetime.now(KST).strftime("%Y%m%d") else None
 
     def _set_block(self, code: str, msg: str) -> None:
         b = self.blocked() or {"date": dt.datetime.now(KST).strftime("%Y%m%d"), "code": code,
-                               "msg": msg[:80], "noticed": False}
+                               "msg": msg[:80], "noticed": False, "acct": self.cano}
         try:
             os.makedirs(self.state_dir, exist_ok=True)
             json.dump(b, open(self._block_path(), "w"), ensure_ascii=False)
@@ -964,6 +966,50 @@ def make_approver(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
                 f"{lag}{shrink}")
 
     return on_approve
+
+
+def switch_account(pk: "PaperKIS", bk: dict, price_fn, log=print, label: str = "국내") -> str | None:
+    """모의계좌가 바뀌었으면(상시모의투자 재신청 등) 예전 계좌 포지션을 장부에서 정리한다.
+
+    12/21: 참가 기간 만료로 예전 계좌(주문 불가)에 37종목이 남은 채 새 계좌로 바꿨다. 그대로 두면 새 계좌
+    잔고에 없다는 이유로 '매수 미체결(잔고 없음)' 로 지워져 성과 집계가 틀어진다. 그래서 바꾸는 순간의
+    현재가로 '계좌 교체 청산' 처리하고 acct_switch 표시를 남긴다 (집계에서 따로 볼 수 있게).
+    장부에 계좌가 처음 기록되는 경우(이 코드가 처음 도는 날)는 기록만 하고 아무것도 안 한다."""
+    cur = pk.cano + pk.prod
+    old = bk.get("_acct")
+    if not old:
+        bk["_acct"] = cur
+        return None
+    if old == cur:
+        return None
+    pos = bk.get("positions") or {}
+    n, rets = 0, []
+    now = dt.datetime.now(KST)
+    for code, p in list(pos.items()):
+        q = None
+        try:
+            q = price_fn(code)
+        except Exception:
+            q = None
+        px = float((q or {}).get("last") or 0) if isinstance(q, dict) else float(q or 0)
+        ent = float(p.get("entry") or p.get("avg") or 0)
+        ret = (px / ent - 1) * 100 if (px and ent) else None
+        bk.setdefault("closed", []).append({**p, "_code": code, "exit": px or None, "exit_reason": "계좌 교체 청산(장부)",
+                                            "exit_ts": int(time.time()), "exit_date": now.strftime("%Y%m%d"),
+                                            "acct_switch": True,
+                                            "ret_pct": round(ret, 2) if ret is not None else None})
+        pos.pop(code, None)
+        n += 1
+        if ret is not None:
+            rets.append(ret)
+    bk.pop("pending", None); bk["pending"] = {}
+    bk["_acct"] = cur
+    log(f"모의계좌 교체 감지({label}) — 예전 계좌 포지션 {n}건을 장부에서 정리")
+    if not n:
+        return f"🔄 *{label} 모의계좌 교체* — 새 계좌로 주문합니다 (예전 계좌 보유 없음)"
+    avg = sum(rets) / len(rets) if rets else float("nan")
+    return (f"🔄 *{label} 모의계좌 교체* — 예전 계좌(주문 불가)에 남은 {n}종목을 지금 시세로 장부에서 정리했습니다 "
+            f"(평균 {avg:+.1f}%, '계좌 교체 청산' 으로 따로 표시 — 실제 매도 아님). 이제 새 계좌로 주문합니다.")
 
 
 def _ignored(cfg: dict) -> set:

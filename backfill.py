@@ -463,7 +463,8 @@ def summarize(rows: list[dict]) -> str:
     # ── 재량의 기여 ────────────────────────────────────────────────────
     try:
         bk = json.load(open(os.path.join(STATE_DIR, "paper_book.json")))
-        closed = [c for c in (bk.get("closed") or []) if c.get("ret_pct") is not None]
+        # 계좌 교체 청산(12/21 상시모의투자 재신청)은 전략의 청산이 아니라 장부 정리라 뺀다
+        closed = [c for c in (bk.get("closed") or []) if c.get("ret_pct") is not None and not c.get("acct_switch")]
     except Exception:
         closed = []
     out += ["", "─" * 28, "*모의 체결 (승인한 것만)*"]
