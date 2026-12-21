@@ -977,12 +977,22 @@ def switch_account(pk: "PaperKIS", bk: dict, price_fn, log=print, label: str = "
     장부에 계좌가 처음 기록되는 경우(이 코드가 처음 도는 날)는 기록만 하고 아무것도 안 한다."""
     cur = pk.cano + pk.prod
     old = bk.get("_acct")
+    pos = bk.get("positions") or {}
     if not old:
+        # 계좌가 장부에 처음 기록되는 날. 12/21 처럼 이 코드가 돌기 전에 계좌를 바꿨을 수도 있으니,
+        # 장부 보유가 있는데 지금 계좌 잔고에 하나도 없으면(조회 성공 기준) 계좌가 바뀐 것으로 본다.
+        if pos:
+            try:
+                bal = pk.balance()
+            except Exception:
+                bal = None
+            if bal is not None and not any(c in bal for c in pos):
+                bk["_acct"] = "(이전 계좌)"
+                return switch_account(pk, bk, price_fn, log, label)
         bk["_acct"] = cur
         return None
     if old == cur:
         return None
-    pos = bk.get("positions") or {}
     n, rets = 0, []
     now = dt.datetime.now(KST)
     for code, p in list(pos.items()):
