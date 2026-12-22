@@ -67,7 +67,7 @@ def _get(pk, path: str, tr: str, params: dict, what: str):
             j = r.json()
         except Exception:
             j = {}
-        if str(j.get("msg_cd") or "") == "EGW00201" and a < 3:
+        if str(j.get("msg_cd") or "") in P.THROTTLE and a < 3:
             time.sleep(1.1 * (a + 1)); continue
         if str(j.get("msg_cd") or "") in P.TOKEN_DEAD and a == 0:
             pk._clear_token(); continue
@@ -111,7 +111,7 @@ class PaperOS:
             if mc in P.TOKEN_DEAD and not _retry:
                 pk._clear_token()
                 return self.order(excd, symb, qty, side, price, _retry=True)
-            if mc == "EGW00201" and _throttle < 3:
+            if mc in P.THROTTLE and _throttle < 3:
                 time.sleep(1.0 + _throttle)
                 return self.order(excd, symb, qty, side, price, _retry=_retry, _throttle=_throttle + 1)
             self.last_err = pk._fail(f"미국 주문({side})", r, j)

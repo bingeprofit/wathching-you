@@ -33,6 +33,8 @@ TOKEN_DEAD = {"EGW00123", "EGW00121", "EGW00105"}
 # 한국투자증권 상시모의투자 참가 기간이 끝나면 토큰·시세·잔고는 되고 주문만 거부된다. 이걸 종목마다 30분마다
 # 다시 시도·알림하면 채팅이 실패 알림으로 덮인다 → 그날은 주문을 멈추고 한 번만 알린다 (다음 날 첫 주문에서 다시 확인).
 ACCOUNT_DEAD = {"40910000"}
+# 초당 한도 초과 — 잠깐 쉬고 다시. EGW00215(원장 초당 거래건수 초과)는 12/22 새 계좌 첫날 잔고조회에서 처음 나옴
+THROTTLE = {"EGW00201", "EGW00215"}
 
 
 def account_dead(code: str, msg: str = "") -> bool:
@@ -409,7 +411,7 @@ class PaperKIS:
                 self._clear_token()
                 return self.order(code, qty, side, ord_dvsn, price, _retry=True)
             # 유량 초과는 서버가 주문을 받지 않은 것 — 다시 보내도 중복 매수가 아니다
-            if str(j.get("msg_cd") or "") == "EGW00201" and _throttle < 3:
+            if str(j.get("msg_cd") or "") in THROTTLE and _throttle < 3:
                 time.sleep(1.0 + _throttle)
                 return self.order(code, qty, side, ord_dvsn, price, _retry=_retry,
                                   _throttle=_throttle + 1)
@@ -505,7 +507,7 @@ class PaperKIS:
             code = str(j.get("msg_cd") or f"HTTP{r.status_code}")
             # 유량 초과는 '거부' 가 아니라 '답을 못 받음' 이다. 이걸 실패로 세면
             # 멀쩡한 조합을 틀렸다고 판단해 버린다.
-            if code == "EGW00201" and _retry < 2:
+            if code in THROTTLE and _retry < 2:
                 time.sleep(1.0 * (_retry + 1))
                 return self._bal_raw(ofl, prod, quiet, _retry + 1, fk, nk)
             # 토큰이 죽었으면 버리고 한 번 다시 받는다. 캐시가 남아 있는 한
@@ -612,7 +614,7 @@ class PaperKIS:
             return None
         if r.status_code != 200 or str(j.get("rt_cd", "1")) != "0":
             mc = str(j.get("msg_cd") or "")
-            if mc == "EGW00201" and _retry < 2:          # 유량 초과 — 잠깐 쉬고 다시
+            if mc in THROTTLE and _retry < 2:          # 유량 초과 — 잠깐 쉬고 다시
                 time.sleep(1.0 * (_retry + 1))
                 return self._ccld(start, end, code, side, odno, ccld, _retry + 1)
             if mc in TOKEN_DEAD and _retry < 1:
