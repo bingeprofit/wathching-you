@@ -95,6 +95,15 @@ jobs:
                   --jq "[.workflow_runs[] | select((.display_title | endswith(\"⏰[$SLOT]\")) and .conclusion != \"cancelled\")] | length") || n=0
           fi
           echo "직전 예약 시각($since) 이후 VM 정시 실행 [$SLOT]: ${n:-0}건"
+          # GitHub 백업 예약은 몇 시간씩 늦게 오곤 한다. 집계는 누적이라 하루 빠져도 다음 날 보고에 다 들어가므로,
+          # 3시간 넘게 늦은 백업은 보내지 않는다 (12/22 23:54 에 한국 집계가 한 번 더 온 일 — VM 실행이 미국 단계에서
+          # 시간 초과로 '취소' 처리돼 백업이 돌았다).
+          late=$(( $(date -u +%s) - $(date -u -d "$since" +%s) ))
+          if [ "${n:-0}" -eq 0 ] && [ "$late" -gt 10800 ]; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            echo "::notice title=백업 예약 건너뜀::예약 시각보다 $((late / 60))분 늦음 — 다음 정시 집계에 포함됨 [$SLOT]"
+            exit 0
+          fi
           if [ "${n:-0}" -gt 0 ]; then
             echo "skip=1" >> "$GITHUB_OUTPUT"
             echo "::notice title=백업 예약 건너뜀::VM 이 이미 정시에 실행함 [$SLOT]"
@@ -158,7 +167,7 @@ jobs:
     needs: [gate, review_kr]
     if: ${{ always() && needs.gate.outputs.skip != '1' && inputs.only != 'kr' && inputs.only != 'tp' && inputs.only != 'export' && inputs.only != 'export-clean' }}
     runs-on: ubuntu-24.04   # ubuntu-latest 는 10/19 부터 Ubuntu 26 — 고정
-    timeout-minutes: 20
+    timeout-minutes: 40   # 12/22 20분 초과로 취소된 적 있음 (장기 지평 재조회는 5일 주기로 줄임)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -158,6 +158,17 @@ def fill(rows: list[dict]) -> int:
             r["ctype"] = cause_type(r.get("cause"))
     todo = [r for r in rows if r.get("px") and not r.get("void")
             and (r.get(f"r_t{HORIZONS[-1]}") is None or not r.get("sim"))]
+    # 장기 지평(T+60·T+120)만 남은 행은 5일에 한 번만 다시 본다 (2026-12-22).
+    # 9/21 부터 쌓인 알림이 T+120 까지 매일 일봉을 다시 받느라 미국 집계가 8분 → 20분 제한 초과로 늘었다.
+    # 일봉 창(약 100봉) 안에 기준점이 남아 있기만 하면 며칠 건너뛰어도 이어서 센다.
+    today = dt.date.today()
+    cut = (today - dt.timedelta(days=5)).isoformat()
+    n0 = len(todo)
+    todo = [r for r in todo if r.get("r_t20") is None or not r.get("sim") or str(r.get("_lf") or "") <= cut]
+    if n0 != len(todo):
+        log(f"장기 지평만 남은 {n0 - len(todo)}건은 이번엔 건너뜀 (5일 주기)")
+    for r in todo:
+        r["_lf"] = today.isoformat()
     DIAG.clear()
     DIAG.update(todo=len(todo), no_bars=set(), no_d0=0, api_fail=set())
     if not todo:
