@@ -125,9 +125,21 @@ def ours() -> tuple[set, set]:
     return alerted, held
 
 
+def _krx_closed(d: dt.date) -> bool:
+    """주말·공휴일·거래소 휴장일(근로자의 날·연말 휴장). 2026-12-24 공시를 '12/25(금) 적용' 으로
+    잘못 적은 일이 있어 공휴일을 반영한다. holidays 패키지가 없으면 주말만 본다."""
+    if d.weekday() >= 5 or (d.month, d.day) in ((5, 1), (12, 31)):
+        return True
+    try:
+        import holidays
+        return d in holidays.KR(years=d.year)
+    except Exception:
+        return False
+
+
 def next_bday(d: dt.date) -> dt.date:
     d += dt.timedelta(days=1)
-    while d.weekday() >= 5:
+    while _krx_closed(d):
         d += dt.timedelta(days=1)
     return d
 

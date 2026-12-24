@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install requests
+      - run: pip install requests holidays
       # 장중 잡의 상태(알림 이력·모의 보유)를 읽기만 한다 — 저장하지 않는다
       - name: 장중 상태 복원 (읽기 전용)
         uses: actions/cache/restore@v4
