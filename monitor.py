@@ -1931,7 +1931,11 @@ def kind_note(code: str, days: int = 14) -> str:
         if e["k"] in seen:
             continue
         seen.add(e["k"])
-        out.append(f"{KIND_SHORT.get(e['k'], e['k'])} {e['d'][5:].replace('-', '/')}")
+        note = ""
+        if e.get("rel"):                    # 투자경고·위험 지정: 가장 빠른 해제일 (kind_alerts.release_info)
+            today = dt.datetime.now(KST).date().isoformat()
+            note = f"(해제 빠르면 {e['rel'][5:].replace('-', '/')})" if e["rel"] > today else "(해제 심사 중)"
+        out.append(f"{KIND_SHORT.get(e['k'], e['k'])} {e['d'][5:].replace('-', '/')}{note}")
         if len(out) >= 3:
             break
     return " · ".join(out)

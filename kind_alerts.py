@@ -4,7 +4,8 @@
 403 이라 VM 이 받아 dispatch 입력으로 넘긴다. 내용은 공개 거래소 공시뿐이다.
 
 하는 일
-  1) 유형별로 묶어 보낸다 — 위험·정지·경고(지정/예고/재지정)·단기과열은 종목마다 1·5·15일 등락률(KRX 요건 창)을,
+  1) 유형별로 묶어 보낸다 — 위험·정지·경고(지정/예고/재지정)·단기과열은 종목마다 1·3·5·15일 등락률과 다음 단계 요건 도달 여부를,
+     경고·위험 지정 종목은 가장 빠른 해제일과 15일 해제 기준선을,
      투자주의는 사유별 개수만 (우리 알림·모의 보유 종목은 이름까지).
   2) kind_state/kind_status.json 에 종목별 최근 시장경보를 쌓는다 → 장중 ⚡ 알림이 그 종목에 🚨 줄을 붙인다.
 
@@ -34,6 +35,29 @@ CATS = [
     ("other",    "기타 매매거래정지·유의",      "▫️", r"."),
 ]
 DETAIL = {"risk_pre", "risk", "halt_pre", "halt", "warn", "warn_pre", "warn_re", "hot"}
+
+# ── KRX 시장경보 정량 요건 (시장감시규정 시행세칙 요약, 2026-12 기준) ─────────────────────
+#  투자경고 지정예고 → 지정(예고 후 10거래일 안): 판단일 종가가 3일 전 대비 +100%↑ · 5일 전 +60%↑ · 15일 전 +100%↑
+#      중 하나 + 판단일 종가가 최근 15일 종가 중 최고가 (+ 지정 땐 같은 기간 지수 상승률의 5배 이상 등).
+#      그 밖에 '1년 +200% + 상위계좌 관여', '5일 45%·15일 75% + 불건전 매매' 유형. 시총 상위 100위는 경고 지정 제외.
+#  투자경고 지정 중 → 투자위험 지정예고·지정: 3일 +45%↑ · 5일 +60%↑ · 15일 +100%↑ 중 하나 + 15일 종가 최고가
+#  투자경고 지정 중 매매거래정지: 2일 +40%↑ 이고 주가가 지정일 전일·직전 거래일보다 높으면 → 다음 거래일 1일 정지
+#  해제(경고·위험): 지정일 포함 10거래일째가 첫 판단일. 판단일 종가가 5일 전 대비 +60% 미만 · 15일 전 대비 +100% 미만 ·
+#      15일 종가 최고가 아님 — 셋 다면 다음 거래일 해제 (경고 해제 뒤 1일 투자주의, 위험 해제 뒤 투자경고).
+#      못 맞추면 판단일을 하루씩 미뤄 다시 본다.
+TH_WARN = {3: 100, 5: 60, 15: 100}       # 다음 단계 = 투자경고 지정
+TH_RISK = {3: 45, 5: 60, 15: 100}        # 다음 단계 = 투자위험 지정(예고)
+NEXT_TH = {"warn_pre": TH_WARN, "warn_re": TH_WARN, "hot": TH_WARN,
+           "warn": TH_RISK, "halt_pre": TH_RISK, "halt": TH_RISK, "risk_pre": TH_RISK, "risk": TH_RISK}
+LEGEND = {
+    "warn_pre": "경고 지정 요건(예고 후 10거래일 안): 3일 100%·5일 60%·15일 100%↑ 중 하나 + 15일 종가 최고가",
+    "warn_re": "재지정 요건: 3일 100%·5일 60%·15일 100%↑ 중 하나 + 15일 종가 최고가",
+    "warn": "위험 예고 요건: 3일 45%·5일 60%·15일 100%↑ + 15일 종가 최고가 · 2일 40%↑면 다음 날 1일 정지",
+    "risk_pre": "위험 지정 요건: 3일 45%·5일 60%·15일 100%↑ + 15일 종가 최고가 (지정 당일 1일 정지)",
+    "risk": "해제되면 투자경고로 내려옴",
+    "halt_pre": "경고 지정 중 2일 40%↑ + 지정일 전일·직전일보다 높음 → 1일 정지",
+}
+REL_KINDS = {"warn", "risk"}             # 해제 예상일을 적는 유형
 SHORT = {"risk_pre": "위험예고", "risk": "위험", "risk_off": "위험해제", "halt_pre": "정지예고", "halt": "정지",
          "warn": "경고", "warn_pre": "경고예고", "warn_re": "재지정예고", "warn_off": "경고해제", "hot": "단기과열",
          "caution": "주의", "other": "기타"}
@@ -78,30 +102,64 @@ def code_of(it: dict) -> str | None:
     return isur + "0" if re.fullmatch(r"[0-9A-Z]{5}", isur) else None
 
 
-def closes(code: str, n: int = 40) -> list[float]:
+_CL: dict = {}
+
+def closes(code: str, n: int = 40) -> list[tuple[dt.date, float]]:
+    """(거래일, 종가) — 네이버 일봉."""
+    if code in _CL:
+        return _CL[code]
+    out = []
     try:
         r = requests.get("https://fchart.stock.naver.com/sise.nhn", headers=UA, timeout=8,
                          params={"symbol": code, "timeframe": "day", "count": n, "requestType": "0"})
-        out = []
         for d in re.findall(r'data="([^"]+)"', r.text):
             p = d.split("|")
             if len(p) >= 5 and p[4] not in ("", "0"):
-                out.append(float(p[4]))
-        return out
+                out.append((dt.datetime.strptime(p[0], "%Y%m%d").date(), float(p[4])))
     except Exception:
-        return []
+        pass
+    _CL[code] = out
+    return out
 
 
-def rets(code: str | None) -> str:
-    """1·5·15일 등락률 — 투자경고 지정 요건(5일 60%·15일 100% 등)을 가늠하는 창."""
+def rets(code: str | None, k: str) -> str:
+    """1·3·5·15일 등락률. 다음 단계 요건(NEXT_TH)에 닿은 창은 굵게, 15일 종가 최고가면 📈."""
     if not code:
         return ""
-    c = closes(code)
+    c = [x[1] for x in closes(code)]
     if len(c) < 2:
         return ""
-    def r(n):
-        return f"{(c[-1] / c[-1 - n] - 1) * 100:+.0f}%" if len(c) > n else "—"
-    return f"1일 {r(1)} · 5일 {r(5)} · 15일 {r(15)}"
+    th = NEXT_TH.get(k, {})
+    parts = []
+    for n in (1, 3, 5, 15):
+        if len(c) <= n:
+            parts.append(f"{n}일 —")
+            continue
+        v = (c[-1] / c[-1 - n] - 1) * 100
+        hit = n in th and v >= th[n]
+        parts.append(f"{n}일 " + (f"*{v:+.0f}%*✔" if hit else f"{v:+.0f}%"))
+    top = len(c) >= 15 and c[-1] >= max(c[-15:])
+    return " · ".join(parts) + (" · 📈15일 고점" if top else "")
+
+
+def release_info(code: str | None, start: dt.date) -> tuple[str, dt.date, dt.date]:
+    """경고·위험 지정 종목: 첫 판단일(지정일 포함 10거래일째)과 가장 빠른 해제일, 15일 기준선."""
+    days = [start]
+    while len(days) < 10:
+        days.append(next_bday(days[-1]))
+    judge = days[-1]
+    rel = next_bday(judge)
+    txt = f"지정 {start:%m/%d} · 해제 빠르면 {rel:%m/%d} ({judge:%m/%d} 종가 판단)"
+    hist = closes(code) if code else []
+    if hist:
+        # 판단일 기준 15거래일 전 종가 = 해제 조건 '15일 전 대비 +100% 미만' 의 기준
+        cal = [d for d, _ in hist if d < start] + days
+        if judge in cal and cal.index(judge) >= 15:
+            base_d = cal[cal.index(judge) - 15]
+            base = dict(hist).get(base_d)
+            if base:
+                txt += f" · 15일 조건: 종가 {base * 2:,.0f}원 미만 (현재 {hist[-1][1]:,.0f})"
+    return txt, judge, rel
 
 
 def ours() -> tuple[set, set]:
@@ -164,7 +222,7 @@ def build(items: list[dict]) -> tuple[list[str], dict]:
     late = any(str(it.get("tm", "")) >= "19:00" for it in items)
     head = (f"🚨 *KIND 시장경보* — {d0:%m/%d}({wd[d0.weekday()]}) 공시"
             + (f" · {next_bday(d0):%m/%d}({wd[next_bday(d0).weekday()]}) 적용" if late else ""))
-    lines = [head, "_자동 수집 · 매매 전 KIND 원문 확인 · 등락률 = 1·5·15일 (경고 요건 창)_", ""]
+    lines = [head, "_자동 수집 · 매매 전 KIND 원문 확인 · 등락률 1·3·5·15일, 굵게✔ = 다음 단계 요건 도달, 📈 = 15일 종가 최고가_", ""]
 
     def tag(code):
         return ("🔔" if code in alerted else "") + ("💼" if code in held else "")
@@ -191,6 +249,8 @@ def build(items: list[dict]) -> tuple[list[str], dict]:
             g = g2
         else:
             lines.append(f"{icon} *{label}* {len(g)}")
+        if LEGEND.get(k):
+            lines.append(f"_{LEGEND[k]}_")
         seen = set()
         for it in g:
             key = (it["nm"], it["code"])
@@ -205,8 +265,16 @@ def build(items: list[dict]) -> tuple[list[str], dict]:
             extra = ""
             if k == "hot":
                 extra = " 예고" if "예고" in it["t"] else (" 연장" if "연장" in it["t"] else "")
-            rr = rets(it["code"]) if k in DETAIL else ""
+            rr = rets(it["code"], k) if k in DETAIL else ""
             lines.append(f"• {tag(it['code'] or '')}{esc(nm)}{esc(mk)}{extra}" + (f" — {rr}" if rr else ""))
+            if k in REL_KINDS:
+                start = next_bday(dt.date.fromisoformat(it["d"]))
+                txt, judge, rel = release_info(it["code"], start)
+                lines.append(f"   ↳ {txt}")
+                if it["code"]:
+                    for e in status.get(it["code"], []):
+                        if e["k"] == k and e["d"] == it["d"]:
+                            e["start"], e["rel"] = start.isoformat(), rel.isoformat()
         lines.append("")
     if any(tag(c) for c in status):
         lines.append("🔔 최근 10일 ⚡알림 · 💼 모의 보유")
@@ -242,8 +310,12 @@ def save_status(new: dict) -> None:
     cut = f"{dt.datetime.now(KST).date() - dt.timedelta(days=30)}"
     for code, evs in new.items():
         old = cur.get(code) or []
-        keys = {(e["k"], e["d"]) for e in old}
-        old += [e for e in evs if (e["k"], e["d"]) not in keys]
+        idx = {(e["k"], e["d"]): e for e in old}
+        for e in evs:                       # 같은 공시가 다시 오면 새 필드(지정일·해제일)만 덧붙인다
+            if (e["k"], e["d"]) in idx:
+                idx[(e["k"], e["d"])].update({k: v for k, v in e.items() if v})
+            else:
+                old.append(e)
         cur[code] = [e for e in old if e["d"] >= cut]
     cur = {k: v for k, v in cur.items() if v}
     os.makedirs(KIND_DIR, exist_ok=True)
