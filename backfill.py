@@ -19,7 +19,7 @@
   python backfill.py --send          # 집계를 텔레그램으로, 원본도 파일로 첨부
 """
 from __future__ import annotations
-import argparse, json, os, statistics, datetime as dt
+import argparse, json, os, statistics, time, datetime as dt
 from zoneinfo import ZoneInfo
 import requests
 
@@ -142,6 +142,28 @@ def save_rows(rows: list[dict]) -> None:
     os.replace(tmp, SIG)          # 쓰다 죽어도 원본이 남게
 
 
+def naver_daily(code: str, n: int = 110) -> list[dict]:
+    """국내 일봉 대체 경로 — 네이버 차트(공개). KIS 가 연결 안 될 때 쓴다 (12/24·25 16:00 KIS ConnectTimeout).
+    KIS daily() 와 같은 모양 [{date, open, high, low, close, volume}] (최신순)."""
+    import re, requests
+    try:
+        t = requests.get("https://fchart.stock.naver.com/sise.nhn", timeout=8,
+                         params={"symbol": code, "timeframe": "day", "count": n, "requestType": "0"},
+                         headers={"User-Agent": "Mozilla/5.0"}).text
+    except Exception:
+        return []
+    out = []
+    for d in re.findall(r'data="([^"]+)"', t):
+        p = d.split("|")
+        try:
+            o, h, l, c, v = (float(x) for x in p[1:6])
+        except (ValueError, IndexError):
+            continue
+        if c > 0:
+            out.append({"date": p[0], "open": o, "high": h, "low": l, "close": c, "volume": v})
+    return out[::-1]
+
+
 def fill(rows: list[dict]) -> int:
     """미완성 행에 D0 종가·T+1·T+5 수익률을 채운다. 채운 행 수를 돌려준다."""
     try:
@@ -186,8 +208,17 @@ def fill(rows: list[dict]) -> int:
         if k not in bars:
             try:
                 # 국내는 150일(≈100봉) — 하루 이틀 건너뛰어도 기준점(anchor)이 창 안에 남게
-                bars[k] = (api.daily(tk, 150) if mk == "kr"
-                           else api.daily_os(r.get("excd") or "NAS", tk)) or []
+                if mk == "kr" and DIAG.get("kis_down"):
+                    bars[k] = []                 # 이번 실행에선 KIS 를 다시 기다리지 않는다
+                else:
+                    bars[k] = (api.daily(tk, 150) if mk == "kr"
+                               else api.daily_os(r.get("excd") or "NAS", tk)) or []
+                if not bars[k] and getattr(api, "_net_down_until", 0) > time.time():
+                    DIAG["kis_down"] = True
+                if not bars[k] and mk == "kr":
+                    bars[k] = naver_daily(str(tk).zfill(6))
+                    if bars[k]:
+                        DIAG.setdefault("naver", set()).add(k)
             except Exception as e:
                 log(f"{k} 일봉 실패: {type(e).__name__} {str(e)[:80]}")
                 bars[k] = []
@@ -260,6 +291,8 @@ def fill(rows: list[dict]) -> int:
                 r["sim"] = sim
                 r["sl_pct"] = round(sl_pct, 3)
             filled += 1
+    if DIAG.get("naver"):
+        log(f"KIS 대신 네이버 일봉으로 채움 {len(DIAG['naver'])}종목")
     if DIAG["no_bars"] or DIAG["no_d0"]:
         log(f"못 채운 이유 — 일봉 없음 {len(DIAG['no_bars'])}종목, "
             f"휴장일 알림(표본 제외) {DIAG['no_d0']}건")

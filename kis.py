@@ -105,6 +105,10 @@ class KIS:
         self._tok, self._exp = None, 0.0
         self._last_call, self._lock = 0.0, threading.Lock()
         self._seen_err: set = set()      # 같은 오류를 매 분 찍지 않기 위해
+        # 연결 자체가 안 될 때(서버 점검·차단)는 종목마다 15초×3번을 기다리다 잡 제한 시간을 넘긴다
+        # (12/24·25 16:00 신호 집계: KIS ConnectTimeout 으로 한국 집계가 20분 제한에 걸려 취소).
+        # 연달아 3번 연결 실패하면 5분 동안 KIS 를 부르지 않고 바로 빈 값을 돌려준다.
+        self._net_fail, self._net_down_until = 0, 0.0
 
     # ── 인증 ────────────────────────────────────────────────────────────
     def _token_path(self) -> str:
@@ -160,6 +164,8 @@ class KIS:
         """실패해도 예외를 던지지 않고 빈 dict 를 돌려준다. 대신 **무슨 일이 있었는지
         반드시 한 번은 로그로 남긴다.** 예외로 던지면 호출부의 try/except 가 삼켜서
         '아무것도 못 찾음'만 남고 원인을 알 수 없게 된다."""
+        if time.time() < self._net_down_until:
+            return {}
         self._throttle()
         h = {"authorization": f"Bearer {self.token()}", "appkey": self.key,
              "appsecret": self.sec, "tr_id": tr_id, "custtype": "P",
@@ -175,10 +181,16 @@ class KIS:
             self._log_once((tr_id, "net"),
                            f"KIS 통신 실패 [{tr_id}]: {type(e).__name__} {str(e)[:120]} "
                            f"(재시도 {_retry}회 후 포기)")
+            self._net_fail += 1
+            if self._net_fail >= 3:
+                self._net_down_until = time.time() + 300
+                self._net_fail = 0
+                self.log(f"KIS 연결이 연달아 실패 — 5분 동안 KIS 호출을 멈춥니다 (일봉은 네이버로 대체)")
             return {}
         except Exception as e:
             self._log_once((tr_id, "net"), f"KIS 통신 실패 [{tr_id}]: {type(e).__name__} {str(e)[:120]}")
             return {}
+        self._net_fail = 0
         try:
             j = r.json()
         except ValueError:
