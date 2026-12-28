@@ -114,6 +114,9 @@ CFG = {
     # 부르지 않는다. 목록을 받지 못한 종목만 예전처럼 웹검색으로 찾는다.
     "KR_NEWS_ATTRIB":  env("KR_NEWS_ATTRIB", "1") == "1",
     "MODEL":         env("ATTRIB_MODEL", "claude-sonnet-5"),
+    # 24시간 안에 종목 기사가 없을 때 최근 3일 정책·테마 뉴스로 '배경' 을 붙인다 (2026-12-28, GC메디아이·비대면진료)
+    "KR_BG_NEWS":    env("KR_BG_NEWS", "1") == "1",
+    "KR_BG_MAX":     int(env("KR_BG_MAX", "6")),
     "MAX_TOKENS":    int(env("ATTRIB_MAX_TOKENS", "8000")),
     "BURST_MIN":     int(env("BURST_MIN", "5")),          # 순간 변동 측정 구간(분)
     "BURST_Z":       float(env("BURST_Z", "3.5")),        # 그 구간 기준 z 임계
@@ -1217,6 +1220,132 @@ NEWS_SYSTEM = SYSTEM.replace("웹 검색으로 확인한", "아래에 주어진 
 "확인된 촉발 사건 없음" 으로 둔다. sources 의 url 은 비워 두고 title 에 기사·공시 제목을 쓴다."""
 
 
+BG_SYSTEM = """당신은 한국 증시 장중 급등 종목의 '배경'을 정리하는 분석가다.
+아래 종목들은 최근 24시간 안에 종목 이름이 들어간 기사·공시가 없었다. 종목마다
+(1) 회사 업종·사업 요약, (2) 최근 3일 종목 관련 기사·공시, (3) 최근 3일 정책·테마 뉴스 제목이 주어진다.
+
+[할 일]
+- cause: (2)에 오늘 움직임을 직접 설명하는 사건(종목 이름이 나온 기사·공시)이 있으면 1문장으로 쓰고 끝에 '(최근 3일 기사)'를 붙인다.
+  그런 사건이 없으면 빈 문자열.
+- background: (3)·(2) 가운데 이 회사의 사업과 직접 연결되는 정책·테마·업황 뉴스만 골라 1문장으로 쓴다.
+  날짜가 있으면 넣는다 (예: '12/24 비대면진료 정식 시행 — 똑닥 운영사 연결 편입 회사라 비대면진료 테마로 묶임').
+  연결이 약하거나 근거 제목이 없으면 빈 문자열. 이것은 '같이 움직였을 가능성'이지 확정된 원인이 아니다.
+- sources: background·cause 근거가 된 기사 제목 1~2개 (title 만, url 은 비움).
+
+[금지]
+- 주어진 제목에 없는 사건·숫자를 지어내지 마라. 없으면 비워 두는 것이 정상이다.
+- '매수세 유입', '투자심리 개선' 같은 동어반복, 목표가·전망 금지.
+
+[출력] JSON 객체 하나만, 코드블록 금지. 문자열 안에 큰따옴표·줄바꿈 금지.
+{"items":[{"ticker":"...","cause":"","background":"...","sources":[{"title":"..."}]}]}"""
+
+BG_KW_SYSTEM = """한국 상장사의 업종·사업 요약을 보고, 그 회사가 증시에서 묶일 만한 정책·테마 뉴스 검색어를
+종목마다 2개 고른다. 각 검색어는 2~4단어 한국어 (예: '비대면진료', '전자의무기록 EMR', '사이버보안 해킹').
+회사 이름은 넣지 않는다. JSON 하나만: {"items":[{"ticker":"...","kw":["...","..."]}]}"""
+
+
+def _gnews(q: str, n: int = 6) -> list[str]:
+    """구글 뉴스 RSS (한국어, 최근 3일) → '[뉴스 MM/DD HH:MM 매체] 제목'. 실패하면 []."""
+    import html as _h, email.utils as _eu
+    try:
+        r = requests.get("https://news.google.com/rss/search", timeout=10,
+                         params={"q": f"{q} when:3d", "hl": "ko", "gl": "KR", "ceid": "KR:ko"},
+                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0"})
+        out = []
+        for it in re.findall(r"<item>(.*?)</item>", r.text, re.S)[:n]:
+            t = re.search(r"<title>(.*?)</title>", it, re.S)
+            d = re.search(r"<pubDate>(.*?)</pubDate>", it)
+            src = re.search(r"<source[^>]*>(.*?)</source>", it)
+            when = ""
+            if d:
+                try:
+                    when = _eu.parsedate_to_datetime(d.group(1)).astimezone(KST).strftime("%m/%d %H:%M")
+                except Exception:
+                    pass
+            title = _h.unescape(t.group(1)).strip() if t else ""
+            if src and title.endswith(" - " + _h.unescape(src.group(1))):
+                title = title[: -len(" - " + _h.unescape(src.group(1)))]
+            if title:
+                out.append(f"[뉴스 {when} {_h.unescape(src.group(1)) if src else ''}] {title}")
+        return out
+    except Exception:
+        return []
+
+
+def _attribute_background(picks: list[dict], out: dict, NR) -> None:
+    """24시간 기사 없는 한국 종목에 최근 3일 종목 기사·정책·테마 뉴스로 '배경' 을 붙인다 (Claude 2회, 묶음)."""
+    cli = _attrib_client()
+    if cli is None or not CFG["KR_BG_NEWS"]:
+        return
+    tgt = [r for r in picks if "기사·공시 없음" in str((out.get(r["ticker"]) or {}).get("cause"))][:CFG["KR_BG_MAX"]]
+    if not tgt:
+        return
+    prof, own = {}, {}
+    for r in tgt:
+        t = r["ticker"]
+        try:
+            prof[t] = NR.kr_profile(t)
+        except Exception:
+            prof[t] = {}
+        try:
+            own[t] = (NR.kr_headlines(t, hours=72)[1] or [])[:8]
+        except Exception:
+            own[t] = []
+        own[t] += _gnews(f'"{r.get("name") or t}"', 6)
+
+    def _call(system, lines, max_tokens):
+        msg = cli.messages.create(model=CFG["MODEL"], max_tokens=max_tokens,
+                                  system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                                  messages=[{"role": "user", "content": "\n".join(lines)}])
+        _use_add(msg.usage)
+        return parse_items("".join(b.text for b in msg.content if getattr(b, "type", "") == "text"),
+                           stop=getattr(msg, "stop_reason", None))
+
+    try:
+        lines = []
+        for r in tgt:
+            pf = prof[r["ticker"]]
+            lines.append(f"- {r['ticker']} {r.get('name') or ''}: 업종 {pf.get('wics') or '?'} · {pf.get('summary') or '요약 없음'}")
+        kws = {i.get("ticker"): [k for k in (i.get("kw") or []) if isinstance(k, str)][:2]
+               for i in _call(BG_KW_SYSTEM, lines, 600)}
+    except Exception as e:
+        log(f"배경 검색어 실패: {type(e).__name__} {str(e)[:120]}")
+        kws = {}
+    lines = [f"현재 {dt.datetime.now(KST):%Y-%m-%d %H:%M} KST", ""]
+    for r in tgt:
+        t, pf = r["ticker"], prof[r["ticker"]]
+        theme = []
+        for kw in kws.get(t, []):
+            theme += [f"({kw}) {h}" for h in _gnews(kw, 5)]
+        lines.append(f"## {r.get('name') or t} ({t})  {r['pct']:+.1f}%  [{r.get('trigger', '')}]")
+        lines.append(f"(1) 업종 {pf.get('wics') or '?'} · {pf.get('summary') or '요약 없음'}")
+        lines.append("(2) 최근 3일 종목 기사·공시:" + ("" if own[t] else " 없음"))
+        lines += [f"  - {h}" for h in own[t][:12]]
+        lines.append("(3) 최근 3일 정책·테마 뉴스:" + ("" if theme else " 없음"))
+        lines += [f"  - {h}" for h in theme[:10]]
+        lines.append("")
+    lines.append(f'각 종목을 items 에 하나씩, ticker 는 "{tgt[0]["ticker"]}" 형식 그대로.')
+    try:
+        items = _call(BG_SYSTEM, lines, 1500)
+    except Exception as e:
+        log(f"배경 정리 실패: {type(e).__name__} {str(e)[:120]}")
+        return
+    nb = nc = 0
+    for i in items:
+        a = out.get(i.get("ticker"))
+        if not a:
+            continue
+        if (i.get("cause") or "").strip():
+            a["cause"], a["confidence"] = i["cause"].strip(), "low"
+            nc += 1
+        if (i.get("background") or "").strip():
+            a["background"] = i["background"].strip()
+            nb += 1
+        if i.get("sources"):
+            a["sources"] = [x for x in i["sources"] if isinstance(x, dict)][:2]
+    log(f"배경(최근 3일): 대상 {len(tgt)} · 원인 보강 {nc} · 배경 {nb}")
+
+
 def attribute(picks: list[dict], market: str) -> dict:
     """원인 귀인. 한국은 네이버 기사·공시 → (없으면 생략), 받지 못한 종목만 웹검색."""
     if not picks:
@@ -1244,6 +1373,10 @@ def attribute(picks: list[dict], market: str) -> dict:
         out.update(_attribute_web(web, market))
     log(f"귀인(한국): 기사 있음 {len(with_news)} · 기사 없음 {sum(1 for v in out.values() if '기사·공시 없음' in str(v.get('cause')))}"
         f" · 웹검색 {len(web)}")
+    try:
+        _attribute_background(picks, out, NR)
+    except Exception as e:
+        log(f"배경(최근 3일) 실패: {type(e).__name__} {str(e)[:120]}")
     # 회사 설명(↳)이 비면 — 기사가 없어 Claude 를 부르지 않은 종목, 신규상장 등 — 와이즈리포트 업종·사업 요약으로 채운다
     need, why = 0, []
     for r in picks:
@@ -1446,6 +1579,7 @@ def log_signals(picks: list[dict], attrib: dict, market: str) -> None:
                     "prev_close": _num(r.get("prev_close")), "hi_long": _num(r.get("hi_long")),
                     "cause": a.get("cause"),
                     "confidence": a.get("confidence"),
+                    "bg": a.get("background") or None,      # 최근 3일 정책·테마 배경 (성과 비교용)
                     "mcap": _num(r.get("mcap")), "q": r.get("q"), "q_hit": r.get("q_hit"),
                     "lc_oversold": bool(r.get("lc_oversold")), "chase_warn": bool(r.get("chase_warn")),
                     "pur": r.get("pur"), "pur_hit": r.get("pur_hit"), "pur_warn": r.get("pur_warn"),
@@ -1893,6 +2027,8 @@ def render(picks: list[dict], attrib: dict, market: str) -> str:
                        f"{float(r['prev_alert_pct']):+.1f}% → 지금 {r['pct']:+.1f}%")
         # get(k, 기본값) 은 값이 빈 문자열일 때 기본값을 안 준다 → 빈 줄이 찍힌다
         out.append(f"  {a.get('cause') or '원인 미조회'}")
+        if a.get("background"):
+            out.append(f"  🧭 배경(최근 3일 정책·테마, 추정): {a['background']}")
         # 회사 설명 뒤 괄호: 상장 시장 + 시총 (미국은 원화 어림 병기) — 2026-12-18
         try:
             mct = mcap_label(r, market) if market in ("kr", "us") else ""
@@ -2034,7 +2170,7 @@ def mark_sent(st: dict, picks: list[dict], now: float | None = None, attrib: dic
         if a and a.get("cause"):
             # 같은 날 재알림 때 원인을 다시 찾지 않도록 남겨 둔다 (Claude 호출 절약)
             seen[p["ticker"]]["attrib"] = {k: a.get(k) for k in ("ticker", "cause", "context",
-                                                                   "confidence", "sources")}
+                                                                   "confidence", "sources", "background")}
 
 
 def scan_once(market: str, st: dict, universe: str,
