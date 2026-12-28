@@ -134,16 +134,31 @@ def kr_headlines(code: str, hours: int = 24) -> tuple[bool, list[str]]:
 _PROFILE: dict = {}
 
 
-def kr_profile(code: str) -> dict:
+_PROFILE_FAIL: dict = {}
+
+
+def kr_profile(code: str, why: list | None = None) -> dict:
     """업종(WICS)과 사업 요약 한두 문장 — 와이즈리포트 기업현황(네이버 증권 '기업정보' 탭과 같은 출처).
-    기사가 없어 Claude 귀인을 건너뛴 종목에도 '무슨 회사인지' 를 붙이려고 쓴다. 실패하면 {}."""
-    if code in _PROFILE:
+    기사가 없어 Claude 귀인을 건너뛴 종목에도 '무슨 회사인지' 를 붙이려고 쓴다. 실패하면 {}.
+
+    2026-12-28: GC메디아이·메쥬 알림에 업종 설명이 비었다 — 같은 시각 다른 러너에선 정상이라 일시 실패로 보는데,
+    실패도 캐시해 그날 내내 다시 안 물었고 사유도 안 남겼다. → 두 번 시도, 실패는 캐시하지 않음(종목당 3회까지),
+    실패 사유는 why 에 담아 호출부가 로그로 남긴다."""
+    if _PROFILE.get(code):
         return _PROFILE[code]
+    if _PROFILE_FAIL.get(code, 0) >= 3:
+        return {}
     out: dict = {}
-    try:
-        r = requests.get(f"https://navercomp.wisereport.co.kr/v2/company/c1010001.aspx?cmp_cd={code}",
-                         headers={"User-Agent": UA["User-Agent"]}, timeout=15)
-        if r.status_code == 200:
+    reason = ""
+    for attempt in range(2):
+        try:
+            r = requests.get(f"https://navercomp.wisereport.co.kr/v2/company/c1010001.aspx?cmp_cd={code}",
+                             headers={"User-Agent": UA["User-Agent"],
+                                      "Referer": "https://finance.naver.com/"}, timeout=15)
+            if r.status_code != 200:
+                reason = f"HTTP {r.status_code}"
+                time.sleep(1)
+                continue
             t = re.sub(r"<script.*?</script>", " ", r.text, flags=re.S)
             t = re.sub(r"<[^>]+>", " ", t).replace("&nbsp;", " ")
             t = re.sub(r"\s+", " ", t)
@@ -162,9 +177,18 @@ def kr_profile(code: str) -> dict:
                         break
                     summ += x + ". "
                 out["summary"] = re.sub(r"^동사는\s*", "", summ.strip())
-    except Exception:
-        pass
-    _PROFILE[code] = out
+            if out:
+                break
+            reason = f"형식 불일치(길이 {len(r.text)})"
+        except Exception as e:
+            reason = type(e).__name__
+            time.sleep(1)
+    if out:
+        _PROFILE[code] = out
+    else:
+        _PROFILE_FAIL[code] = _PROFILE_FAIL.get(code, 0) + 1
+        if why is not None:
+            why.append(reason or "알 수 없음")
     return out
 
 

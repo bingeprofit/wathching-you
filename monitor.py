@@ -1245,17 +1245,22 @@ def attribute(picks: list[dict], market: str) -> dict:
     log(f"귀인(한국): 기사 있음 {len(with_news)} · 기사 없음 {sum(1 for v in out.values() if '기사·공시 없음' in str(v.get('cause')))}"
         f" · 웹검색 {len(web)}")
     # 회사 설명(↳)이 비면 — 기사가 없어 Claude 를 부르지 않은 종목, 신규상장 등 — 와이즈리포트 업종·사업 요약으로 채운다
+    need, why = 0, []
     for r in picks:
         a = out.setdefault(r["ticker"], {"ticker": r["ticker"]})
         if a.get("context"):
             continue
+        need += 1
         try:
-            pf = NR.kr_profile(r["ticker"])
-        except Exception:
+            pf = NR.kr_profile(r["ticker"], why)
+        except Exception as e:
             pf = {}
+            why.append(type(e).__name__)
         if pf.get("summary") or pf.get("wics"):
             a["context"] = " · ".join(x for x in (f"[{pf['wics']}]" if pf.get("wics") else "",
                                                    pf.get("summary") or "") if x)
+    if need:   # 종목명은 남기지 않는다 (공개 저장소 QUIET_LOG)
+        log(f"회사 설명(와이즈리포트): {need - len(why)}/{need} 채움" + (f" · 실패 {', '.join(why)}" if why else ""))
     return out
 
 
@@ -2062,6 +2067,17 @@ def scan_once(market: str, st: dict, universe: str,
     reuse = {p["ticker"]: seen[p["ticker"]]["attrib"] for p in picks
              if (seen.get(p["ticker"]) or {}).get("attrib")}
     attrib = attribute([p for p in picks if p["ticker"] not in reuse], market)
+    if market == "kr":
+        for t, a in reuse.items():           # 첫 알림 때 회사 설명을 못 붙였으면 재알림 때 다시 시도
+            if not a.get("context"):
+                try:
+                    import naver_ref as NR
+                    pf = NR.kr_profile(t)
+                    if pf.get("summary") or pf.get("wics"):
+                        a["context"] = " · ".join(x for x in (f"[{pf['wics']}]" if pf.get("wics") else "",
+                                                               pf.get("summary") or "") if x)
+                except Exception:
+                    pass
     attrib.update(reuse)
     if reuse:
         log(f"귀인 재사용 {len(reuse)}건 (같은 날 재알림)")
