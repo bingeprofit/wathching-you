@@ -78,6 +78,23 @@ def item(name, tags: str = "", meta=None) -> H:
     return H(f"{tags}{b(name)}" + (f"  {i(meta)}" if meta else ""))
 
 
+def bullets(label, items, icon: str = "", limit: int | None = None) -> H:
+    """굵은 소제목 아래 한 줄에 하나씩:  <b>🆕 1시간 새 진입</b>\n• 제노 4위\n• …
+    items 는 HTML 조각(이름을 굵게 등) 또는 평문. 빈 목록이면 빈 문자열."""
+    items = [x for x in (items or []) if x]
+    if limit:
+        items = items[:limit]
+    if not items:
+        return H("")
+    head = f"{icon} {b(label)}" if icon else str(b(label))
+    return H(head + "\n" + "\n".join(f"• {x if isinstance(x, H) else esc(x)}" for x in items))
+
+
+def join(*parts, sep: str = "\n\n") -> H:
+    """빈 조각을 빼고 이어 붙인다."""
+    return H(sep.join(str(p) for p in parts if p))
+
+
 def sub(s, last: bool = False) -> H:
     """항목 아래 줄. s 는 HTML 로 본다 (평문 조각은 esc())."""
     return H(f"  {'└' if last else '├'} {s}")
