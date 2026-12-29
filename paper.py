@@ -21,6 +21,8 @@ import hashlib, json, os, re, statistics, time, datetime as dt
 from zoneinfo import ZoneInfo
 import requests
 
+import tgfmt as F
+
 KST = ZoneInfo("Asia/Seoul")
 PAPER_BASE = "https://openapivts.koreainvestment.com:29443"
 
@@ -808,7 +810,7 @@ def collect(tok: str, st: dict, on_approve, log=print) -> int:
             log(f"승인 처리 실패 [{data}]: {type(e).__name__} {str(e)[:120]}")
         tg(tok, "answerCallbackQuery", callback_query_id=cid, text=reply[:190])
         if chat:
-            tg(tok, "sendMessage", chat_id=chat, text=reply, parse_mode="Markdown")
+            tg(tok, "sendMessage", chat_id=chat, text=F.md(reply), parse_mode="HTML")
         done += 1
     return done
 
@@ -961,23 +963,23 @@ def make_approver(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
             "auto": chat == "auto"}
 
         nm = pend["name"]
+        # 휴대폰에서 한눈에: 1줄 종목·행동, 2줄 수량×가격(고정폭), 3줄 청산 규칙(기울임) — 2026-12-29
         if f is None or filled <= 0:
-            head = (f"✅ *{nm}* 매수 주문 접수 {qty:,}주 @ 약 {px:,.0f}원 "
-                    f"(약 {qty * px:,.0f}원) — 체결은 잔고로 확인해 관리합니다")
+            head = (f"✅ *{nm}* 매수 접수\n"
+                    f"`{qty:,}주 × {px:,.0f}원 ≈ {qty * px / 1e4:,.0f}만원` _체결은 잔고로 확인_")
         elif filled < qty:
-            head = (f"🟡 *{nm}* 매수 부분체결 {filled:,}/{qty:,}주 @ {avg:,.0f}원 "
-                    f"(약 {filled * avg:,.0f}원) — 나머지 {qty - filled:,}주는 미체결, "
-                    f"더 잡히면 잔고 기준으로 따라갑니다")
+            head = (f"🟡 *{nm}* 매수 부분체결\n"
+                    f"`{filled:,}/{qty:,}주 × {avg:,.0f}원 ≈ {filled * avg / 1e4:,.0f}만원` "
+                    f"_나머지 {qty - filled:,}주 미체결_")
         else:
-            head = (f"✅ *{nm}* 매수 체결 {filled:,}주 @ {avg:,.0f}원 "
-                    f"(약 {filled * avg:,.0f}원)")
+            head = (f"✅ *{nm}* 매수 체결\n"
+                    f"`{filled:,}주 × {avg:,.0f}원 ≈ {filled * avg / 1e4:,.0f}만원`")
         drop = f"{stop:,.0f}원" + (f"({stop_src})" if stop_src and stop_src != "σ" else "") \
             if stop else "미설정"
         goal = f"익절 {target:,.0f}원(+{tp:.1f}%) · " if target else ""
-        lag = "자동 주문" if chat == "auto" else f"승인지연 {age:.1f}분"
+        lag = "자동" if chat == "auto" else f"승인지연 {age:.1f}분"
         return (f"{head}\n"
-                f"{goal}손절 {drop} · 시간청산 T+{cfg['HOLD_DAYS']}영업일 · "
-                f"{lag}{shrink}")
+                f"_{goal}손절 {drop} · T+{cfg['HOLD_DAYS']}영업일 시간청산 · {lag}_{shrink}")
 
     return on_approve
 
@@ -1289,7 +1291,8 @@ def check_exits(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
              "exit": px, "exit_reason": reason, "exit_ts": int(time.time()),
              "exit_date": now.strftime("%Y%m%d"), "held_days": held,
              "ret_pct": round(ret, 2), "ret_net_pct": round(net, 2)})
-        msgs.append(f"🔻 *{p.get('name', code)}* {reason} — {ent:,.0f} → {px:,.0f}원 "
-                    f"({ret:+.2f}%, 비용차감 {net:+.2f}%), 보유 {held}영업일")
+        icon = "🟢" if net >= 0 else "🔻"
+        msgs.append(f"{icon} *{p.get('name', code)}* {reason} *{net:+.2f}%* _비용 차감_\n"
+                    f"`{ent:,.0f} → {px:,.0f}원` _세전 {ret:+.2f}% · 보유 {held}영업일_")
     del bk.setdefault("closed", [])[:-500]
     return msgs

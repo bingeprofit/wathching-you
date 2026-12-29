@@ -23,6 +23,8 @@ import argparse, json, os, statistics, time, datetime as dt
 from zoneinfo import ZoneInfo
 import requests
 
+import tgfmt as F
+
 KST, ET = ZoneInfo("Asia/Seoul"), ZoneInfo("America/New_York")
 STATE_DIR = os.environ.get("STATE_DIR", "state")
 SIG = os.path.join(STATE_DIR, "signals.jsonl")
@@ -300,14 +302,34 @@ def fill(rows: list[dict]) -> int:
 
 
 # ── 집계 ─────────────────────────────────────────────────────────────────
+SEP = "─" * 28        # 구획 경계 — 보낼 때 구분선 + 접힌 인용 블록으로 바뀐다
+
+
+def to_html(text: str) -> str:
+    """집계 문구(Markdown 풍) → 텔레그램 HTML.
+    첫 구획(제목·전체)은 펼쳐 두고, 이후 구획은 '굵은 제목 + 접힌 인용 블록' 으로 — 휴대폰에서 길게
+    늘어지지 않고, 필요한 구획만 눌러 펼쳐 본다 (2026-12-29)."""
+    segs = text.split("\n" + SEP + "\n")
+    out = ["\n".join(str(F.md(ln.strip() if ln.startswith("  ") else ln)) for ln in segs[0].strip("\n").split("\n"))]
+    for seg in segs[1:]:
+        lines = [ln for ln in seg.strip("\n").split("\n")]
+        if not lines:
+            continue
+        head, body = lines[0], [ln.strip() for ln in lines[1:] if ln.strip()]
+        blk = f"{F.DIV}\n{F.md(head)}"
+        if body:
+            blk += "\n" + str(F.quote("\n".join(str(F.md(x)) for x in body), expand=len(body) > 4))
+        out.append(blk)
+    return "\n\n".join(out)
+
+
 def _stat(vals: list[float]) -> str:
     vals = [v for v in vals if v is not None]
     if not vals:
         return "표본 없음"
     win = sum(1 for v in vals if v > 0) / len(vals) * 100
     med = statistics.median(vals)
-    return (f"n={len(vals):>3}  평균 {statistics.fmean(vals):+.2f}%  "
-            f"중앙 {med:+.2f}%  승률 {win:.0f}%")
+    return (f"평균 *{statistics.fmean(vals):+.2f}%* · 중앙 {med:+.2f}% · 승률 {win:.0f}% _(n={len(vals)})_")
 
 
 def _label(rows: list[dict]) -> str:
@@ -345,7 +367,7 @@ def long_track(rows: list[dict]) -> list[str]:
 
     T+5 는 단타 성과다. 여기서는 알림이 '출발' 이었던 종목이 20·60·120거래일
     뒤 어디 있는지, 원인 유형별로 이어진 비율이 다른지를 본다."""
-    out = ["", "─" * 28, f"*장기 추적 — 출발 신호 이후* (이어진 종목 = T+60 ≥ +{LEADER_PCT:g}%)"]
+    out = ["", SEP, f"🧭 *장기 추적 — 출발 신호 이후* (이어진 종목 = T+60 ≥ +{LEADER_PCT:g}%)"]
     any_long = False
     for h in (20, 60, 120):
         v = [r.get(f"r_t{h}") for r in rows if r.get(f"r_t{h}") is not None]
@@ -393,9 +415,10 @@ def summarize(rows: list[dict]) -> str:
     lt = long_track(rows)
     done = [r for r in rows if r.get("r_t5") is not None]
     lab = _label(rows)
-    out = [f"📊 *신호 집계{' · ' + lab if lab else ''}* — 상승 급변 {len(rows)}건, "
-           f"수익률 확정 {len(done)}건" + (f" (급락 {len(dn_rows)}건은 맨 끝 참고)" if dn_rows else ""),
-           f"_알림가 매수 가정 · T+5 영업일 종가 기준, 비용 {COST:.2f}% 차감 전 원수익률_", ""]
+    out = [f"📊 *신호 집계{' · ' + lab if lab else ''}*",
+           f"_상승 급변 {len(rows)}건 · 수익률 확정 {len(done)}건"
+           + (f" · 급락 {len(dn_rows)}건은 맨 끝 참고" if dn_rows else "") + "_",
+           f"_알림가 매수 가정 · T+5 영업일 종가 · 비용 {COST:.2f}% 차감 전_", ""]
     out += pipeline(rows)
     if void:
         ds = sorted({str(r.get("date")) for r in void})
@@ -420,7 +443,7 @@ def summarize(rows: list[dict]) -> str:
             out.append(f"  T+5  {_stat([r.get('r_t5') for r in sub])}")
 
     cut("전체", lambda r: True)
-    out.append("")
+    out += ["", SEP, "🔎 *세부 — 경로·원인·시장·순도별*"]
     if not dn_rows:
         cut("급등 알림 (추종 시 수익)", lambda r: (r.get("pct") or 0) > 0)
         cut("급락 알림 (반등 베팅 시 수익)", lambda r: (r.get("pct") or 0) < 0)
@@ -475,7 +498,7 @@ def summarize(rows: list[dict]) -> str:
     # -1.5σ 로 고정하고 익절만 바꿔 가며 같은 표본에 적용한 결과다.
     sims = [r for r in done if r.get("sim")]
     if sims:
-        out += ["", "─" * 28, f"*익절 수준 비교* (n={len(sims)}, 손절 −{STOP_SD}σ 고정)",
+        out += ["", SEP, f"🎯 *익절 수준 비교* (n={len(sims)}, 손절 −{STOP_SD}σ 고정)",
                 "_비용 차감 기준. 0% 는 익절 없이 T+5·손절만_", ""]
         rows = []
         for tp in TP_GRID:
@@ -511,7 +534,7 @@ def summarize(rows: list[dict]) -> str:
         closed = [c for c in (bk.get("closed") or []) if c.get("ret_pct") is not None and not c.get("acct_switch")]
     except Exception:
         closed = []
-    out += ["", "─" * 28, "*모의 체결 (승인한 것만)*"]
+    out += ["", SEP, "💼 *모의 체결 (실제 주문 결과)*"]
     if not closed:
         out.append("  아직 체결된 것이 없습니다.")
     else:
@@ -534,7 +557,7 @@ def summarize(rows: list[dict]) -> str:
     # 급락 알림 — 반등 매수 가정 성과 (참고)
     dn_done = [r for r in dn_rows if r.get("r_t5") is not None or r.get("r_t1") is not None]
     if dn_rows:
-        out += ["", "─" * 28, f"*참고 — 급락 알림 {len(dn_rows)}건 (반등 매수 가정)*"]
+        out += ["", SEP, f"🔻 *참고 — 급락 알림 {len(dn_rows)}건 (반등 매수 가정)*"]
         if dn_done:
             out.append(f"  T+1  {_stat([r.get('r_t1') for r in dn_done if r.get('r_t1') is not None])}")
             v5 = [r.get("r_t5") for r in dn_done if r.get("r_t5") is not None]
@@ -556,27 +579,9 @@ def send_tg(text: str, attach: bool) -> None:
     tok, cid = os.environ.get("TELEGRAM_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", "")
     if not (tok and cid):
         print(text); return
-    # 텔레그램 한 메시지는 4,096자. 예전엔 3,900자에서 잘랐는데, 미국 집계가 길어지면서
-    # 굵게(*)·코드(`) 표시가 중간에 잘려 Markdown 해석 오류(HTTP 400)로 통째로 안 갔다.
-    # → 줄 단위로 나눠 보내고, 그래도 거절되면 서식 없이 다시 보낸다. (응답 내용은 로그에 안 남김)
-    chunks, cur = [], ""
-    for line in text.split("\n"):
-        if len(cur) + len(line) + 1 > 3500 and cur:
-            chunks.append(cur); cur = ""
-        cur += line + "\n"
-    if cur.strip():
-        chunks.append(cur)
-    for i, ch in enumerate(chunks, 1):
-        try:
-            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                              data={"chat_id": cid, "text": ch, "parse_mode": "Markdown"})
-            if r.status_code != 200:
-                log(f"텔레그램 {i}/{len(chunks)} 서식 거절 HTTP {r.status_code} → 서식 없이 재전송")
-                r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                                  data={"chat_id": cid, "text": ch.replace("*", "").replace("`", "")})
-            log(f"텔레그램 {i}/{len(chunks)} HTTP {r.status_code} ({len(ch)}자)")
-        except Exception as e:
-            log(f"텔레그램 전송 실패: {str(e)[:80]}")
+    # HTML 로 보낸다 — 구획 경계(빈 줄)에서 나눠 태그가 끊기지 않고, 거절되면 평문으로 다시 보낸다.
+    ok = F.send(tok, cid, to_html(text), log=log)
+    log(f"텔레그램 집계 전송 {'완료' if ok else '일부 실패'} ({len(text)}자)")
     # 원본은 공개 저장소에 커밋하거나 Actions 아티팩트로 올리면 관심종목이
     # 그대로 드러난다. 텔레그램 비공개 대화로 보내는 편이 안전하다.
     if attach and os.path.exists(SIG):

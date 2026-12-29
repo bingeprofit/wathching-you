@@ -21,6 +21,8 @@ import datetime as dt
 
 import requests
 
+import tgfmt as F
+
 KR_C, US_C = "#eb6834", "#2a78d6"            # 한국 주황 · 미국 파랑 (Market Daily 계열 색과 같은 쪽)
 INK, INK2, MUTE, GRID, SURF = "#0b0b0b", "#52514e", "#8a8984", "#e6e5e0", "#fcfcfb"
 CLIP = 40.0                                  # 분포 칸에서 ±40% 밖은 가장자리에 붙여 표시
@@ -182,8 +184,11 @@ def chart(kr: list[dict], us: list[dict], out: str) -> tuple[str, str]:
 
     def one(nm, rows):
         v = [r["r_t5_net"] for r in rows if r.get("r_t5_net") is not None]
-        return f"{nm} T+5 평균 {statistics.fmean(v):+.1f}% · 승률 {win(v):.0f}% (n={len(v)})" if v else f"{nm} T+5 표본 없음"
-    return out, f"📊 상승 급변 성과 비교\n{one('한국', kr)}\n{one('미국', us)}"
+        if not v:
+            return f"{F.b(nm)} T+5 표본 없음"
+        m = statistics.fmean(v)
+        return f"{F.updown(m)} {F.b(nm)} T+5 평균 {F.b(f'{m:+.1f}%')} · 승률 {win(v):.0f}% {F.i(f'(n={len(v)})')}"
+    return out, f"{F.title('📊', '상승 급변 성과 비교', '비용 차감 · 알림가 매수 가정')}\n{one('한국', kr)}\n{one('미국', us)}"
 
 
 def send(path: str, cap: str) -> None:
@@ -191,12 +196,9 @@ def send(path: str, cap: str) -> None:
     if not (tok and cid):
         print("(전송 안 함)", path, cap)
         return
-    with open(path, "rb") as f:
-        r = requests.post(f"https://api.telegram.org/bot{tok}/sendPhoto", timeout=60,
-                          data={"chat_id": cid, "caption": cap[:1000]}, files={"photo": f})
-    print(f"비교 차트 전송 HTTP {r.status_code}")
-    if r.status_code != 200:
-        raise SystemExit(f"텔레그램 거절 HTTP {r.status_code}")
+    if not F.send_photo(tok, cid, path, cap):
+        raise SystemExit("텔레그램 거절")
+    print("비교 차트 전송 완료")
 
 
 def main() -> int:

@@ -33,6 +33,8 @@ from collections import deque
 from zoneinfo import ZoneInfo
 import requests
 
+import tgfmt as F
+
 KST, ET = ZoneInfo("Asia/Seoul"), ZoneInfo("America/New_York")
 STATE_DIR = os.environ.get("STATE_DIR", "state")
 # 정규장 길이(분). 주식은 390분, 해외선물(CME Globex)은 일 23시간.
@@ -1680,14 +1682,7 @@ def _tg_text(text: str) -> None:
     tok, cid = env("TELEGRAM_TOKEN"), env("TELEGRAM_CHAT_ID")
     if not (tok and cid and text):
         return
-    try:
-        r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                          data={"chat_id": cid, "text": text[:4000], "parse_mode": "Markdown"})
-        if not r.ok:
-            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                          data={"chat_id": cid, "text": text.replace("*", "")[:4000]})
-    except Exception as e:
-        log(f"텔레그램 전송 실패: {type(e).__name__}")
+    F.send(tok, cid, F.md(text), log=log)
 
 
 def paper_ctx_us():
@@ -1788,7 +1783,7 @@ def paper_pump(market: str) -> None:
         for m in P.check_exits(pk, bk, price_fn, CFG, plog, bars_fn=bars_fn):
             plog(m.replace("*", ""))
             if tok and cid:
-                P.tg(tok, "sendMessage", chat_id=cid, text=m, parse_mode="Markdown")
+                P.tg(tok, "sendMessage", chat_id=cid, text=F.md(m), parse_mode="HTML")
     except Exception as e:
         log(f"반자동 처리 실패: {type(e).__name__} {str(e)[:150]}")
     P.save_book(STATE_DIR, bk, log)
@@ -1842,24 +1837,23 @@ def send(picks: list[dict], attrib: dict, market: str, markup: str = ""):
     tok, cid = env("TELEGRAM_TOKEN"), env("TELEGRAM_CHAT_ID")
     txt = render(picks, attrib, market)
     if not (tok and cid):
-        log("텔레그램 미설정 → 출력만"); print(txt); return
-    chunks = [txt[i:i + 3900] for i in range(0, len(txt), 3900)] or [txt]
+        log("텔레그램 미설정 → 출력만"); print(F.plain(txt)); return
+    chunks = F.chunks(txt, 3800) or [txt]
     for n, c in enumerate(chunks):
         # 키보드는 마지막 조각에만 붙인다. 조각마다 붙이면 같은 종목 버튼이
         # 여러 벌 생겨서 어느 것을 눌렀는지가 흐려진다.
-        d = {"chat_id": cid, "text": c, "parse_mode": "Markdown",
-             "disable_web_page_preview": True}
+        d = {"chat_id": cid, "text": c, "parse_mode": "HTML", "disable_web_page_preview": True}
         if markup and n == len(chunks) - 1:
             d["reply_markup"] = markup
         try:
-            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                              timeout=30, data=d)
+            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30, data=d)
             if not r.ok:
+                log(f"알림 HTML 실패 → 평문: {r.text[:150]}")
                 d.pop("parse_mode", None)
-                requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                              timeout=30, data=d)
+                d["text"] = F.plain(c)
+                requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30, data=d)
         except Exception as e:
-            log(f"텔레그램 실패: {str(e)[:80]}")
+            log(f"텔레그램 전송 실패: {type(e).__name__}")
 
 
 # ── 신호 품질 태그 (2026-10-21, 9/21~10/12 이력 분석에서 나온 특징) ───────────────
@@ -1963,86 +1957,90 @@ def quality(r: dict, a: dict, market: str) -> dict:
 
 
 def render(picks: list[dict], attrib: dict, market: str) -> str:
+    """급변동 알림 (텔레그램 HTML). 종목마다 한 덩어리 — 1줄 이름·등락(굵게), 2줄 근거 수치(기울임),
+    그 아래 순도·경고·KIND, '원인'·'배경' 줄, 회사 설명은 인용 블록. 종목 사이 구분선 (2026-12-29)."""
     now = dt.datetime.now(KST if market == "kr" else ET)
     tz = "KST" if market == "kr" else "ET"
     mark = {"high": "●●●", "medium": "●●○", "low": "●○○"}
     head = {"us": "US", "kr": "KR", "fut": "해외선물"}.get(market, market.upper())
-    out = [f"⚡ *{head} 급변동* — {now:%m-%d %H:%M} {tz}", "_자동 생성·미검증_"]
+    top_lines = [F.title("⚡", f"{head} 급변동", f"{now:%m-%d %H:%M} {tz} · 자동 생성·미검증")]
     try:
         il = index_line(market)
     except Exception:
         il = ""
     if il:
-        out.append(il)
+        top_lines.append(F.esc(il))
     top = [r for r in picks if (r.get("pur") or 0) >= 5]
     if top:
-        out.append("💎 *순도 높은 신호: " + ", ".join(r.get("name") or r["ticker"] for r in top) + "*")
+        top_lines.append("💎 " + str(F.b("순도 높은 신호: " + ", ".join(r.get("name") or r["ticker"] for r in top))))
     rg = _REGIME.get(market)
     if rg and rg.get("wr") is not None:
         tone = "순풍" if rg["wr"] >= 0.4 else ("역풍" if rg["wr"] <= 0.2 else "보통")
-        out.append(f"🌡 최근 5영업일 모의매매 수익청산 {rg['wr']:.0%} ({rg['n']}건, 건당 {rg['net']:+.1f}%) — {tone} _(참고)_")
-    out.append("")
+        top_lines.append(f"🌡 최근 5영업일 모의 수익청산 {F.b(format(rg['wr'], '.0%'))} "
+                         f"({rg['n']}건, 건당 {rg['net']:+.1f}%) · {F.b(tone)} {F.i('(참고)')}")
+    blocks = ["\n".join(map(str, top_lines))]
     # 순도 높은 것부터 보이게 (순서만 바꾼다 — 주문·기록은 원래 순서 그대로)
     picks = sorted(picks, key=lambda r: -(r.get("pur") or 0)) if any(r.get("pur") is not None for r in picks) else picks
     for r in picks:
         a = attrib.get(r["ticker"], {})
         nm = r.get("name") or r["ticker"]
-        lab = r["ticker"] if nm == r["ticker"] else f"{nm} ({r['ticker']})"
-        if r.get("core"):
-            lab = "⭐ " + lab
-        bits = [f"{r.get('z',0):+.1f}σ"]
+        star = "⭐ " if r.get("core") else ""
+        pc = float(r.get("pct") or 0)
+        conf = mark.get(str(a.get("confidence", "")).lower(), "")
+        L = [f"{F.DIV}",
+             f"{star}{F.b(nm)}" + (f" {F.code(r['ticker'])}" if nm != r["ticker"] else "")
+             + f"  {F.updown(pc)}{F.b(f'{pc:+.1f}%')}" + (f"  {conf}" if conf else "")]
+        bits = [f"{r.get('z', 0):+.1f}σ"]
         if r.get("burst") is not None:
-            bits.append(f"{r.get('burst_min') or CFG['BURST_MIN']:.0f}분 {r['burst']*100:+.1f}%")
+            bits.append(f"{r.get('burst_min') or CFG['BURST_MIN']:.0f}분 {r['burst'] * 100:+.1f}%")
         vr = r.get("vol_ratio")
         if vr is not None and vr == vr and vr:
             bits.append(f"거래량 {vr:.1f}x")
-        tg = f" `{r['trigger']}`" if r.get("trigger") else ""
-        out.append(f"*{lab}*  {r['pct']:+.1f}%  ({' · '.join(bits)}){tg} "
-                   f"{mark.get(str(a.get('confidence','')).lower(),'')}")
+        if r.get("trigger"):
+            bits.append(str(r["trigger"]))
+        L.append(str(F.i(" · ".join(bits))))
         if r.get("pur") is not None:
             n = int(r["pur"])
             if n >= 5:
-                out.append("  💎 *순도 높음 5/5* — 이력상 D+1~2 안에 승부가 나는 유형")
+                L.append(f"💎 {F.bu('순도 높음 5/5')} {F.i('이력상 D+1~2 안에 승부가 나는 유형')}")
             else:
-                out.append(f"  {'🔷' if n == 4 else '▫️'} 순도 {n}/5"
-                           + (f"  (빠진 조건: {' · '.join(r.get('pur_miss') or [])})" if r.get("pur_miss") else ""))
+                L.append(f"{'🔷' if n == 4 else '▫️'} 순도 {n}/5"
+                         + (f" {F.i('빠진 조건: ' + ' · '.join(r.get('pur_miss') or []))}" if r.get("pur_miss") else ""))
             if r.get("pur_warn"):
-                out.append(f"  ⚠️ 끝물 위험: {' · '.join(r['pur_warn'])}")
+                L.append(f"⚠️ {F.u('끝물 위험')}: {F.esc(' · '.join(r['pur_warn']))}")
         elif r.get("q") is not None:
-            out.append(f"  품질 {'★' * r['q']}{'☆' * (5 - r['q'])}"
-                       + (f"  ({' · '.join(r.get('q_hit') or [])})" if r.get("q_hit") else ""))
+            L.append(f"품질 {'★' * r['q']}{'☆' * (5 - r['q'])}"
+                     + (f" {F.i(' · '.join(r.get('q_hit') or []))}" if r.get("q_hit") else ""))
         if r.get("lc_oversold"):
-            out.append("  🟢 대형주 과매도 — 이력상 5일 반등 우세 (거래량 적은 일회성 급락)")
+            L.append(f"🟢 {F.b('대형주 과매도')} {F.i('이력상 5일 반등 우세 (거래량 적은 일회성 급락)')}")
         if r.get("chase_warn"):
-            out.append("  ⚠️ 소형 급등 — 종가까지 버텨도 종가 추격은 이력상 불리")
+            L.append(f"⚠️ {F.u('소형 급등')} {F.i('종가까지 버텨도 종가 추격은 이력상 불리')}")
         if market == "kr":
             try:
                 kn = kind_note(r["ticker"])
             except Exception:
                 kn = ""
             if kn:
-                out.append(f"  🚨 KIND {kn}")
+                L.append(f"🚨 {F.b('KIND')} {F.esc(kn)}")
         if r.get("prev_alert_pct") is not None:
-            out.append(f"  🔁 오늘 {r.get('alert_n') or 2}번째 — 직전 알림 "
-                       f"{float(r['prev_alert_pct']):+.1f}% → 지금 {r['pct']:+.1f}%")
-        # get(k, 기본값) 은 값이 빈 문자열일 때 기본값을 안 준다 → 빈 줄이 찍힌다
-        out.append(f"  {a.get('cause') or '원인 미조회'}")
+            L.append(f"🔁 오늘 {r.get('alert_n') or 2}번째 {F.i('직전 알림')} "
+                     f"{float(r['prev_alert_pct']):+.1f}% → 지금 {F.b(f'{pc:+.1f}%')}")
+        L.append(f"📰 {F.b('원인')} {F.esc(a.get('cause') or '원인 미조회')}")
         if a.get("background"):
-            out.append(f"  🧭 배경(최근 3일 정책·테마, 추정): {a['background']}")
-        # 회사 설명 뒤 괄호: 상장 시장 + 시총 (미국은 원화 어림 병기) — 2026-12-18
+            L.append(f"🧭 {F.b('배경')} {F.i('(최근 3일 정책·테마, 추정)')} {F.esc(a['background'])}")
+        # 회사 설명 + 상장 시장·시총 — 인용 블록으로 본문과 구분
         try:
             mct = mcap_label(r, market) if market in ("kr", "us") else ""
         except Exception:
             mct = ""
-        if a.get("context"):
-            out.append(f"  ↳ {a['context']}" + (f" ({mct})" if mct else ""))
-        elif mct:
-            out.append(f"  ↳ {mct}")
-        for s in (a.get("sources") or [])[:2]:
-            if s.get("url"):
-                out.append(f"  {s['url']}")
-        out.append("")
-    return "\n".join(out)
+        ctx = " ".join(x for x in (a.get("context") or "", f"({mct})" if mct else "") if x)
+        if ctx:
+            L.append(str(F.quote(F.esc(ctx))))
+        links = [F.link(f"기사{k + 1}", s_["url"]) for k, s_ in enumerate((a.get("sources") or [])[:2]) if s_.get("url")]
+        if links:
+            L.append("🔗 " + " · ".join(map(str, links)))
+        blocks.append("\n".join(map(str, L)))
+    return "\n\n".join(blocks)
 
 
 # ── KIND 시장경보 (종목 줄에 🚨) ─────────────────────────────────────────
@@ -2258,15 +2256,9 @@ def scan_once(market: str, st: dict, universe: str,
     if auto_msgs:
         tok, cid = env("TELEGRAM_TOKEN"), env("TELEGRAM_CHAT_ID")
         if tok and cid:
-            txt = ("🤖 *미국 모의 자동주문*\n" if market == "us" else "🤖 *모의 자동주문*\n") + "\n\n".join(auto_msgs)
-            try:
-                r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                                  data={"chat_id": cid, "text": txt[:4000], "parse_mode": "Markdown"})
-                if not r.ok:
-                    requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                                  data={"chat_id": cid, "text": txt.replace("*", "")[:4000]})
-            except Exception as e:
-                log(f"자동주문 알림 실패: {type(e).__name__}")
+            txt = (str(F.title("🤖", "미국 모의 자동주문" if market == "us" else "모의 자동주문"))
+                   + "\n\n" + "\n\n".join(str(F.md(m)) for m in auto_msgs))
+            F.send(tok, cid, txt, log=log)
     mark_sent(st, picks, attrib=attrib)
     save_state(market, st)
     return len(picks), len(rows)

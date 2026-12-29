@@ -95,7 +95,17 @@ def updown(v) -> str:
     """방향 색 이모지 (한국식: 오르면 빨강)."""
     if v is None:
         return "⚪"
-    return "🔺" if v > 0 else ("🔻" if v < 0 else "⏺")
+    return "🔺" if v > 0 else ("🔽" if v < 0 else "⏺")
+
+
+def md(text: str) -> H:
+    """예전 Markdown(v1) 문구를 HTML 로: *굵게* _기울임_ `고정폭` (한 줄 안에서만).
+    메시지 문구를 하나하나 고치지 않고도 HTML 로 보내기 위한 다리."""
+    t = _html.escape(text or "", quote=False)
+    t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+    t = re.sub(r"(?<![\w*])\*([^*\n]+?)\*(?![\w*])", r"<b>\1</b>", t)
+    t = re.sub(r"(?<![\w])_([^_\n]+?)_(?![\w])", r"<i>\1</i>", t)
+    return H(t)
 
 
 def plain(s: str) -> str:
@@ -105,23 +115,46 @@ def plain(s: str) -> str:
     return _html.unescape(s)
 
 
+_TAG = re.compile(r"<(/?)(b|i|u|s|code|pre|blockquote|tg-spoiler|a)(\s[^>]*)?>")
+
+
+def _balance(piece: str, carry: list[str]) -> tuple[str, list[str]]:
+    """조각 끝에 열린 태그를 닫고, 다음 조각 앞에 다시 열 태그 목록을 돌려준다."""
+    stack = list(carry)
+    for m in _TAG.finditer(piece):
+        if m.group(1):
+            for k in range(len(stack) - 1, -1, -1):
+                if re.match(rf"<{m.group(2)}[\s>]", stack[k]):
+                    del stack[k]
+                    break
+        else:
+            stack.append(m.group(0))
+    closing = "".join(f"</{re.match(r'<([a-z-]+)', t).group(1)}>" for t in reversed(stack))
+    return piece + closing, stack
+
+
 def chunks(text: str, limit: int = 3500) -> list[str]:
-    """빈 줄(항목 경계)에서 자른다 — 태그가 중간에 끊기지 않게."""
-    out, cur = [], ""
+    """빈 줄(항목 경계)에서 자른다. 한 덩어리가 한도를 넘으면 줄 단위로 자르되
+    열린 태그(굵게·인용 블록 등)는 조각마다 닫고 다음 조각에서 다시 연다."""
+    raw, cur = [], ""
     for blk in re.split(r"\n{2,}", text):
         piece = blk if not cur else "\n\n" + blk
-        if cur and len(cur) + len(piece) > limit:
-            out.append(cur)
+        if cur and len(cur) + len(piece) > limit and len(blk) <= limit:
+            raw.append(cur)
             cur = blk
-        else:
+        else:                                   # 덩어리 자체가 크면 붙여 놓고 아래에서 줄 단위로 자른다
             cur += piece
-        while len(cur) > limit:                     # 한 덩어리가 너무 길면 줄 단위로
+        while len(cur) > limit:
             cut = cur.rfind("\n", 0, limit)
             cut = cut if cut > 0 else limit
-            out.append(cur[:cut])
+            raw.append(cur[:cut])
             cur = cur[cut:].lstrip("\n")
     if cur.strip():
-        out.append(cur)
+        raw.append(cur)
+    out, carry = [], []
+    for piece in raw:
+        body, carry = _balance("".join(carry) + piece, [])
+        out.append(body)
     return out
 
 

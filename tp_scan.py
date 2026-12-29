@@ -313,23 +313,20 @@ def main() -> int:
     print(rcap)
     if a.send and os.environ.get("TELEGRAM_TOKEN"):
         import requests
-        with open(rp, "rb") as f:
-            requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendPhoto", timeout=60,
-                          data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "caption": rcap[:1000]}, files={"photo": f})
+        import tgfmt as F
+        F.send_photo(os.environ["TELEGRAM_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], rp, F.md(rcap))
     if a.send and os.environ.get("TELEGRAM_TOKEN") and not a.daily:
         import requests
-        with open(out, "rb") as f:
-            r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendPhoto", timeout=60,
-                              data={"chat_id": os.environ["TELEGRAM_CHAT_ID"],
-                                    "caption": "📐 익절 수준 스캔\n" + "\n".join(notes)}, files={"photo": f})
-        print(f"전송 HTTP {r.status_code}")
+        import tgfmt as F
+        ok = F.send_photo(os.environ["TELEGRAM_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], out,
+                          str(F.title("📐", "익절 수준 스캔")) + "\n" + "\n".join(str(F.md(n)) for n in notes))
+        print(f"전송 {'완료' if ok else '실패'}")
     if a.send and os.environ.get("TELEGRAM_TOKEN"):
         import requests
         if hp:
-            with open(hp, "rb") as f:
-                requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendPhoto", timeout=60,
-                              data={"chat_id": os.environ["TELEGRAM_CHAT_ID"],
-                                    "caption": "📐 손절 × 익절 조합별 평균 수익률 (비용 차감)"}, files={"photo": f})
+            import tgfmt as F
+            F.send_photo(os.environ["TELEGRAM_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], hp,
+                         str(F.title("📐", "손절 × 익절 조합별 평균 수익률", "비용 차감")))
     return 0
 
 
