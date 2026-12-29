@@ -12,7 +12,7 @@
 
 규칙: b·i·u·code·title·section·item 의 글자 인자는 평문으로 보고 이스케이프한다(H 는 그대로).
       quote·sub 는 이미 HTML 인 조각을 받는다 — 평문을 넣을 땐 esc() 로 감싼다.
-공개 저장소(watching-you)와 비공개 저장소(common/tgfmt.py)에 같은 파일을 둔다.
+공개 저장소(watching-you)와 비공개 저장소(common/tgfmt.py)에 같은 파일을 둔다 — 고치면 둘 다.
 """
 from __future__ import annotations
 
@@ -120,6 +120,7 @@ def md(text: str) -> H:
     메시지 문구를 하나하나 고치지 않고도 HTML 로 보내기 위한 다리."""
     t = _html.escape(text or "", quote=False)
     t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+    t = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', t)
     t = re.sub(r"(?<![\w*])\*([^*\n]+?)\*(?![\w*])", r"<b>\1</b>", t)
     t = re.sub(r"(?<![\w])_([^_\n]+?)_(?![\w])", r"<i>\1</i>", t)
     return H(t)
