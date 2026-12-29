@@ -14,6 +14,8 @@ QUIET_LOG: 공개 저장소라 로그에는 건수만 남긴다.
 import datetime as dt, json, os, re, sys, time
 import requests
 
+import tgfmt as F
+
 STATE_DIR = os.environ.get("STATE_DIR", "state")         # 장중 상태(읽기 전용): signals.jsonl · paper_book.json
 KIND_DIR = os.environ.get("KIND_DIR", "kind_state")
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -58,6 +60,14 @@ LEGEND = {
     "halt_pre": "경고 지정 중 2일 40%↑ + 지정일 전일·직전일보다 높음 → 1일 정지",
 }
 REL_KINDS = {"warn", "risk"}             # 해제 예상일을 적는 유형
+LEGEND_HTML = {                           # 구획 아래 인용 블록 (다음 단계 요건)
+    "warn_pre": "다음 단계 ▸ <b>경고 지정</b> (예고 후 10거래일 안)\n3일 100% · 5일 60% · 15일 100%↑ 중 하나 + 15일 종가 최고가",
+    "warn_re": "다음 단계 ▸ <b>재지정</b>\n3일 100% · 5일 60% · 15일 100%↑ 중 하나 + 15일 종가 최고가",
+    "warn": "다음 단계 ▸ <b>위험 예고</b>\n3일 45% · 5일 60% · 15일 100%↑ + 15일 종가 최고가\n2일 40%↑면 다음 날 1일 정지",
+    "risk_pre": "다음 단계 ▸ <b>위험 지정</b> (지정 당일 1일 정지)\n3일 45% · 5일 60% · 15일 100%↑ + 15일 종가 최고가",
+    "risk": "해제되면 투자경고로 내려옴",
+    "halt_pre": "경고 지정 중 2일 40%↑ + 지정일 전일·직전일보다 높음 → 1일 정지",
+}
 SHORT = {"risk_pre": "위험예고", "risk": "위험", "risk_off": "위험해제", "halt_pre": "정지예고", "halt": "정지",
          "warn": "경고", "warn_pre": "경고예고", "warn_re": "재지정예고", "warn_off": "경고해제", "hot": "단기과열",
          "caution": "주의", "other": "기타"}
@@ -122,44 +132,51 @@ def closes(code: str, n: int = 40) -> list[tuple[dt.date, float]]:
     return out
 
 
-def rets(code: str | None, k: str) -> str:
-    """1·3·5·15일 등락률. 다음 단계 요건(NEXT_TH)에 닿은 창은 굵게, 15일 종가 최고가면 📈."""
-    if not code:
-        return ""
-    c = [x[1] for x in closes(code)]
+def rets(code: str | None, k: str) -> dict:
+    """1·3·5·15일 등락률과 다음 단계 요건(NEXT_TH) 도달 여부, 15일 종가 최고가 여부."""
+    c = [x[1] for x in closes(code)] if code else []
     if len(c) < 2:
-        return ""
+        return {}
     th = NEXT_TH.get(k, {})
+    out = {"r": {}, "hit": set(), "top": len(c) >= 15 and c[-1] >= max(c[-15:])}
+    for n in (1, 3, 5, 15):
+        if len(c) > n:
+            v = (c[-1] / c[-1 - n] - 1) * 100
+            out["r"][n] = v
+            if n in th and v >= th[n]:
+                out["hit"].add(n)
+    return out
+
+
+def rets_html(d: dict) -> str:
+    """1일 +4 · 3일 +14 · <b><u>5일 +74</u></b> · 15일 +78  (%)"""
+    if not d.get("r"):
+        return ""
     parts = []
     for n in (1, 3, 5, 15):
-        if len(c) <= n:
-            parts.append(f"{n}일 —")
+        if n not in d["r"]:
             continue
-        v = (c[-1] / c[-1 - n] - 1) * 100
-        hit = n in th and v >= th[n]
-        parts.append(f"{n}일 " + (f"*{v:+.0f}%*✔" if hit else f"{v:+.0f}%"))
-    top = len(c) >= 15 and c[-1] >= max(c[-15:])
-    return " · ".join(parts) + (" · 📈15일 고점" if top else "")
+        t = f"{n}일 {d['r'][n]:+.0f}"
+        parts.append(str(F.bu(t)) if n in d["hit"] else str(F.esc(t)))
+    return " · ".join(parts) + " %"
 
 
-def release_info(code: str | None, start: dt.date) -> tuple[str, dt.date, dt.date]:
-    """경고·위험 지정 종목: 첫 판단일(지정일 포함 10거래일째)과 가장 빠른 해제일, 15일 기준선."""
+def release_info(code: str | None, start: dt.date) -> dict:
+    """경고·위험 지정 종목: 첫 판단일(지정일 포함 10거래일째)·가장 빠른 해제일·15일 해제 기준선."""
     days = [start]
     while len(days) < 10:
         days.append(next_bday(days[-1]))
     judge = days[-1]
-    rel = next_bday(judge)
-    txt = f"지정 {start:%m/%d} · 해제 빠르면 {rel:%m/%d} ({judge:%m/%d} 종가 판단)"
+    out = {"start": start, "judge": judge, "rel": next_bday(judge)}
     hist = closes(code) if code else []
     if hist:
         # 판단일 기준 15거래일 전 종가 = 해제 조건 '15일 전 대비 +100% 미만' 의 기준
         cal = [d for d, _ in hist if d < start] + days
         if judge in cal and cal.index(judge) >= 15:
-            base_d = cal[cal.index(judge) - 15]
-            base = dict(hist).get(base_d)
+            base = dict(hist).get(cal[cal.index(judge) - 15])
             if base:
-                txt += f" · 15일 조건: 종가 {base * 2:,.0f}원 미만 (현재 {hist[-1][1]:,.0f})"
-    return txt, judge, rel
+                out["line15"], out["cur"] = base * 2, hist[-1][1]
+    return out
 
 
 def ours() -> tuple[set, set]:
@@ -207,6 +224,7 @@ def esc(s: str) -> str:                    # 텔레그램 Markdown(v1) 특수문
 
 
 def build(items: list[dict]) -> tuple[list[str], dict]:
+    """HTML 블록 목록 (빈 줄로 이어 붙여 보냄 — 자를 때도 블록 경계)."""
     alerted, held = ours()
     groups: dict = {}
     status: dict = {}
@@ -220,9 +238,11 @@ def build(items: list[dict]) -> tuple[list[str], dict]:
     d0 = dt.date.fromisoformat(ds[-1]) if ds else dt.datetime.now(KST).date()
     wd = "월화수목금토일"
     late = any(str(it.get("tm", "")) >= "19:00" for it in items)
-    head = (f"🚨 *KIND 시장경보* — {d0:%m/%d}({wd[d0.weekday()]}) 공시"
-            + (f" · {next_bday(d0):%m/%d}({wd[next_bday(d0).weekday()]}) 적용" if late else ""))
-    lines = [head, "_자동 수집 · 매매 전 KIND 원문 확인 · 등락률 1·3·5·15일, 굵게✔ = 다음 단계 요건 도달, 📈 = 15일 종가 최고가_", ""]
+    nb = next_bday(d0)
+    sub = f"{d0:%m/%d}({wd[d0.weekday()]}) 공시" + (f" · {nb:%m/%d}({wd[nb.weekday()]}) 적용" if late else "")
+    blocks = [F.title("🚨", "KIND 시장경보", sub + " · 매매 전 KIND 원문 확인"),
+              F.quote(f"{F.bu('밑줄 굵게')} = 다음 단계 요건 도달 · 📈 = 15일 종가 최고가\n"
+                      "🔔 최근 10일 ⚡알림 · 💼 모의 보유 · 등락률 단위 %")]
 
     def tag(code):
         return ("🔔" if code in alerted else "") + ("💼" if code in held else "")
@@ -235,22 +255,23 @@ def build(items: list[dict]) -> tuple[list[str], dict]:
             by: dict = {}
             for it in g:
                 by.setdefault(caution_reason(it["t"]), []).append(it)
-            parts = " · ".join(f"{esc(r)} {len(v)}" for r, v in sorted(by.items(), key=lambda x: -len(x[1])))
-            lines.append(f"{icon} *{label}* {len(g)} — {parts}")
+            parts = " · ".join(f"{r} {len(v)}" for r, v in sorted(by.items(), key=lambda x: -len(x[1])))
+            blk = f"{F.DIV}\n{F.section(icon, label, len(g), parts)}"
             hits = [it for it in g if it["code"] and tag(it["code"])]
             if hits:
-                lines.append("  " + " · ".join(f"{tag(it['code'])}{esc(it['nm'])}({esc(caution_reason(it['t']))})" for it in hits))
-            lines.append("")
+                blk += "\n" + " · ".join(f"{tag(it['code'])}{F.b(it['nm'])} {F.i(caution_reason(it['t']))}"
+                                          for it in hits)
+            blocks.append(F.H(blk))
             continue
+        note = None
         if k == "hot":                       # 우선주 가격괴리율은 매일 반복 — 개수만
             gap = [it for it in g if "괴리율" in it["t"]]
-            g2 = [it for it in g if "괴리율" not in it["t"]]
-            lines.append(f"{icon} *{label}* {len(g2)}" + (f"  (우선주 가격괴리율 {len(gap)}건 생략)" if gap else ""))
-            g = g2
-        else:
-            lines.append(f"{icon} *{label}* {len(g)}")
-        if LEGEND.get(k):
-            lines.append(f"_{LEGEND[k]}_")
+            g = [it for it in g if "괴리율" not in it["t"]]
+            note = f"우선주 가격괴리율 {len(gap)}건 생략" if gap else None
+        head = f"{F.DIV}\n{F.section(icon, label, len(g), note)}"
+        if LEGEND_HTML.get(k):
+            head += "\n" + F.quote(LEGEND_HTML[k])
+        blocks.append(F.H(head))
         seen = set()
         for it in g:
             key = (it["nm"], it["code"])
@@ -261,44 +282,32 @@ def build(items: list[dict]) -> tuple[list[str], dict]:
             m = re.search(r"\(([^()]*우[A-Z0-9]?)\)\s*$", it["t"])
             if m:
                 nm = m.group(1)
-            mk = f" ({it['mk']})" if it.get("mk") else ""
             extra = ""
             if k == "hot":
                 extra = " 예고" if "예고" in it["t"] else (" 연장" if "연장" in it["t"] else "")
-            rr = rets(it["code"], k) if k in DETAIL else ""
-            lines.append(f"• {tag(it['code'] or '')}{esc(nm)}{esc(mk)}{extra}" + (f" — {rr}" if rr else ""))
+            rd = rets(it["code"], k) if k in DETAIL else {}
+            meta = " · ".join(x for x in (it.get("mk") or "", extra.strip()) if x)
+            first = F.item(nm, tag(it["code"] or ""), meta or None) + (" · 📈15일 고점" if rd.get("top") else "")
+            lines = [first]
+            if rd.get("r"):
+                lines.append(rets_html(rd))
             if k in REL_KINDS:
-                start = next_bday(dt.date.fromisoformat(it["d"]))
-                txt, judge, rel = release_info(it["code"], start)
-                lines.append(f"   ↳ {txt}")
+                ri = release_info(it["code"], next_bday(dt.date.fromisoformat(it["d"])))
+                lines.append(F.sub(f"지정 {ri['start']:%m/%d} → 해제 {F.bu('빠르면 ' + format(ri['rel'], '%m/%d'))} "
+                                   f"{F.i(format(ri['judge'], '%m/%d') + ' 종가 판단')}", last="line15" not in ri))
+                if "line15" in ri:
+                    line15, cur = f"{ri['line15']:,.0f}원", f"(현재 {ri['cur']:,.0f})"
+                    lines.append(F.sub(f"15일 조건: 종가 {F.code(line15)} 미만 {F.i(cur)}", last=True))
                 if it["code"]:
                     for e in status.get(it["code"], []):
                         if e["k"] == k and e["d"] == it["d"]:
-                            e["start"], e["rel"] = start.isoformat(), rel.isoformat()
-        lines.append("")
-    if any(tag(c) for c in status):
-        lines.append("🔔 최근 10일 ⚡알림 · 💼 모의 보유")
-    return lines, status
+                            e["start"], e["rel"] = ri["start"].isoformat(), ri["rel"].isoformat()
+            blocks.append(F.H("\n".join(lines)))
+    return blocks, status
 
 
-def send(lines: list[str]) -> None:
-    tok, chat = os.environ.get("TELEGRAM_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", "")
-    if not tok or not chat:
-        print("텔레그램 설정 없음"); return
-    chunks, cur = [], ""
-    for ln in lines:
-        if len(cur) + len(ln) + 1 > 3800:
-            chunks.append(cur); cur = ""
-        cur += ln + "\n"
-    if cur.strip():
-        chunks.append(cur)
-    for c in chunks:
-        r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                          data={"chat_id": chat, "text": c, "parse_mode": "Markdown", "disable_web_page_preview": "true"})
-        if r.status_code != 200:   # 마크다운이 깨지면 기호를 빼고 평문으로
-            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=30,
-                          data={"chat_id": chat, "text": re.sub(r"[*_\\]", "", c), "disable_web_page_preview": "true"})
-        time.sleep(0.5)
+def send(blocks: list[str]) -> None:
+    F.send(os.environ.get("TELEGRAM_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", ""), "\n\n".join(blocks))
 
 
 def save_status(new: dict) -> None:
