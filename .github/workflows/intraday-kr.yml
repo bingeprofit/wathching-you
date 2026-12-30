@@ -153,18 +153,20 @@ jobs:
           TG_TOKEN:  ${{ secrets.TELEGRAM_TOKEN }}
           TG_CHAT:   ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          for i in 1 2 3; do
-            if timeout 6 bash -c 'exec 3<>/dev/tcp/openapi.koreainvestment.com/9443' 2>/dev/null; then
-              echo "KIS 직접 접속 OK (러너 교체 ${K}회 뒤)"; exit 0
-            fi
-            sleep 2
-          done
           S="${{ (github.event.schedule || inputs.slot) }}"
           case "$S" in
             "45 23 * * 0-4"|"15 0 * * 1-5") U="12:00" ;;
             "") U="${{ github.event.inputs.loop_until || '15:35' }}" ;;
             *)  U="15:35" ;;
           esac
+          # 구간 끝 시각이 지났으면(앞 잡이 끝나길 기다린 대기 실행 등) 교체해 봐야 할 일이 없다
+          if [[ "$(TZ=Asia/Seoul date +%H:%M)" > "$U" ]]; then echo "구간(~$U) 종료 시각 지남 — 확인 생략"; exit 0; fi
+          for i in 1 2 3; do
+            if timeout 6 bash -c 'exec 3<>/dev/tcp/openapi.koreainvestment.com/9443' 2>/dev/null; then
+              echo "KIS 직접 접속 OK (러너 교체 ${K}회 뒤)"; exit 0
+            fi
+            sleep 2
+          done
           if [ "${K:-0}" -ge 8 ]; then
             echo "::warning title=KIS 접속 불가::러너 교체 ${K}회 모두 KIS 에 막힘 — 이 러너로 그대로 진행"
             if [ -n "$TG_TOKEN" ]; then
