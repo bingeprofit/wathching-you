@@ -36,6 +36,10 @@ on:
         description: "VM 정시 실행용 (runner/vmcron) — 수동 실행 때는 비워 두세요"
         type: string
         default: ""
+      handoff:
+        description: "러너 교체 횟수 (자동 — KIS 가 막힌 러너에서 넘겨받을 때. 손으로 넣지 마세요)"
+        type: string
+        default: "0"
       force:
         description: "장 시간을 무시하고 즉시 1회 스캔 (연결 테스트용)"
         type: boolean
@@ -130,6 +134,9 @@ jobs:
     if: ${{ !cancelled() && needs.gate.outputs.skip != '1' }}
     runs-on: ubuntu-24.04   # ubuntu-latest 는 10/19 부터 Ubuntu 26 — 고정
     timeout-minutes: 250
+    permissions:
+      contents: read
+      actions: write        # KIS 가 막힌 러너에서 같은 워크플로를 새로 거는 데 (monitor.handoff)
     steps:
       - uses: actions/checkout@v4
 
@@ -178,6 +185,10 @@ jobs:
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
           TELEGRAM_TOKEN:         ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID:       ${{ secrets.TELEGRAM_CHAT_ID }}
+          # 러너 교체 (KIS 10분 무응답) — 같은 워크플로를 GITHUB_TOKEN 으로 다시 건다
+          GITHUB_TOKEN:           ${{ github.token }}
+          HANDOFF_WORKFLOW:       intraday-kr.yml
+          HANDOFF_N:              ${{ github.event.inputs.handoff || '0' }}
           KIS_APP_KEY:            ${{ secrets.KIS_APP_KEY }}
           KIS_APP_SECRET:         ${{ secrets.KIS_APP_SECRET }}
           # 관심종목은 Variables 가 아니라 Secrets 로 둔다. 공개 저장소에서는

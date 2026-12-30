@@ -2346,6 +2346,12 @@ def main():
     since_open = elapsed_frac(a.market) * SESSION_OF.get(a.market, 390)
     grace = 15 if since_open < 30 else 3
     if not a.force and a.market in ("kr", "us") and not wait_until_traded(kis_api(), a.market, grace):
+        if a.loop_until and not getattr(kis_api(), "last_ok", 1.0):
+            # 휴장이 아니라 KIS 가 아예 응답하지 않은 것 (러너 IP 차단) → 새 러너로
+            st0 = load_state(a.market)
+            if handoff(a.market, a, st0, once_key, grace):
+                save_state(a.market, st0)
+                return
         log(f"{a.market.upper()} 오늘({now:%m-%d})은 휴장으로 보입니다 — 대표 종목에 오늘 봉이 "
             "없습니다. 전 거래일 스냅샷으로 알리지 않도록 종료합니다"); return
 
@@ -2368,6 +2374,7 @@ def main():
         st[once_key] = f"{now:%H:%M} 시작"
         save_state(a.market, st)
     n, sent, fail, nrows = 0, 0, 0, 0
+    loop_t0 = time.time()
     while dt.datetime.now(tz) < end:
         t0 = time.time()
         n += 1
@@ -2396,6 +2403,13 @@ def main():
                 f"(스캔 {took:.0f}초)")
         if not a.force and not market_open(a.market):
             log("장 종료 감지 → 루프 종료"); break
+        # 러너의 IP 가 KIS 에 막히면 이 잡은 끝까지 아무것도 못 한다 → 10분 무응답이면 새 러너로
+        try:
+            idle = (time.time() - max(getattr(kis_api(), "last_ok", 0.0), loop_t0)) / 60
+        except Exception:
+            idle = 0
+        if idle >= 10 and handoff(a.market, a, st, once_key, idle):
+            break
         time.sleep(max(2.0, a.interval - (time.time() - t0)))
     save_state(a.market, st)
     tail = ""
@@ -2404,6 +2418,41 @@ def main():
         if bk is not None:
             tail = f", 보유 {len(bk.get('positions') or {})}종목"
     log(f"루프 종료 — {n}회 스캔, 알림 {sent}건{tail}")
+
+
+def handoff(market: str, a, st: dict, once_key: str | None, mins: float) -> bool:
+    """이 러너에서 KIS 가 계속 응답하지 않으면 같은 워크플로를 새로 걸고 이 잡은 정상 종료한다.
+
+    2026-12-29 오후·12-30 오전: 러너 하나가 시작부터(또는 도중에) KIS 에 ConnectTimeout 만 받아
+    한나절 동안 알림 0건·시간청산 주문 실패가 났다. 같은 시각 다른 러너(새 IP)는 정상 연결 —
+    러너의 나가는 IP 가 KIS 에 막힌 것으로 본다. 새 잡은 다른 러너에 뜬다.
+    · 상태는 이 잡이 '성공'으로 끝나야 캐시에 저장되므로 예외가 아니라 정상 종료로 넘긴다.
+    · 오늘 이 구간을 돌았다는 표시(once_key)는 지워야 새 잡이 '이미 돌았음' 으로 끝나지 않는다.
+    · 같은 날 3번까지만 (HANDOFF_N)."""
+    wf, tok, repo = env("HANDOFF_WORKFLOW"), env("GITHUB_TOKEN"), env("GITHUB_REPOSITORY")
+    k = int(env("HANDOFF_N", "0") or 0)
+    if not (wf and tok and repo):
+        return False
+    if k >= 3:
+        log(f"KIS {mins:.0f}분째 응답 없음 — 러너 교체는 오늘 이미 {k}번 해서 더 하지 않습니다")
+        return False
+    try:
+        r = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/{wf}/dispatches", timeout=20,
+                          headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"},
+                          json={"ref": env("GITHUB_REF_NAME", "main"),
+                                "inputs": {"loop_until": a.loop_until, "handoff": str(k + 1)}})
+    except Exception as e:
+        log(f"러너 교체 요청 실패: {type(e).__name__}")
+        return False
+    if r.status_code not in (200, 204):
+        log(f"러너 교체 요청 거절 HTTP {r.status_code}: {r.text[:150]}")
+        return False
+    if once_key:
+        st.pop(once_key, None)
+    log(f"KIS {mins:.0f}분째 응답 없음 → 새 러너로 교체 ({k + 1}/3) — 이 잡은 상태를 저장하고 끝냅니다")
+    _tg_text(f"⚠️ *{market.upper()} 장중 모니터 러너 교체* ({k + 1}/3)\n"
+             f"_이 러너에서 KIS 가 {mins:.0f}분째 응답하지 않아 새 러너로 옮깁니다. 몇 분 뒤 이어서 감시합니다._")
+    return True
 
 
 def paper_probe() -> None:

@@ -109,6 +109,7 @@ class KIS:
         # (12/24·25 16:00 신호 집계: KIS ConnectTimeout 으로 한국 집계가 20분 제한에 걸려 취소).
         # 연달아 3번 연결 실패하면 5분 동안 KIS 를 부르지 않고 바로 빈 값을 돌려준다.
         self._net_fail, self._net_down_until = 0, 0.0
+        self.last_ok = 0.0                # 마지막으로 KIS 가 응답한 시각 (러너 교체 판단용)
 
     # ── 인증 ────────────────────────────────────────────────────────────
     def _token_path(self) -> str:
@@ -191,6 +192,7 @@ class KIS:
             self._log_once((tr_id, "net"), f"KIS 통신 실패 [{tr_id}]: {type(e).__name__} {str(e)[:120]}")
             return {}
         self._net_fail = 0
+        self.last_ok = time.time()
         try:
             j = r.json()
         except ValueError:
