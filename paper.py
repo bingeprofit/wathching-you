@@ -58,7 +58,46 @@ PAPER_MIN_GAP = float(os.environ.get("PAPER_MIN_GAP", "0.6"))
 _LAST = {"t": 0.0}
 
 
+class PaperDown(requests.exceptions.ConnectionError):
+    """모의 도메인이 접속 불가로 판정돼 잠시 호출 자체를 건너뛸 때. 요청은 나가지 않았다."""
+
+
+# 모의 도메인 접속 차단기 — 러너 IP 가 KIS 에 막히면(12/30) 토큰·해시키·주문·체결확인이
+# 호출마다 20초씩 ConnectTimeout 을 기다려 스캔 1회가 40분(2534초)까지 늘었다.
+# 접속 단계 실패 3번 연속이면 5분 동안 바로 PaperDown 을 낸다.
+_PDOWN = {"fail": 0, "until": 0.0}
+
+
+def not_sent(e: BaseException) -> bool:
+    """접속 단계에서 실패 = 요청이 서버에 닿지 않았다 (주문이 들어갔을 수 없다).
+    읽기 단계 실패(ReadTimeout, 연결 끊김)는 서버가 받았을 수 있으니 False."""
+    if isinstance(e, (PaperDown, requests.exceptions.ConnectTimeout, requests.exceptions.SSLError)):
+        return True
+    if isinstance(e, requests.exceptions.ConnectionError):
+        s = repr(e)
+        return any(k in s for k in ("NewConnectionError", "ConnectTimeoutError", "Connection refused",
+                                    "Name or service not known", "Temporary failure in name resolution"))
+    return False
+
+
 def http(method: str, url: str, **kw):
+    paper = url.startswith(PAPER_BASE)
+    if paper and time.time() < _PDOWN["until"]:
+        raise PaperDown(f"KIS 모의서버 접속 불가 — {int(_PDOWN['until'] - time.time())}초 동안 건너뜀")
+    try:
+        r = _http(method, url, **kw)
+    except Exception as e:
+        if paper and not_sent(e):
+            _PDOWN["fail"] += 1
+            if _PDOWN["fail"] >= 3:
+                _PDOWN["fail"], _PDOWN["until"] = 0, time.time() + 300
+        raise
+    if paper:
+        _PDOWN["fail"] = 0
+    return r
+
+
+def _http(method: str, url: str, **kw):
     if url.startswith(PAPER_BASE) and PAPER_MIN_GAP > 0:
         wait = _LAST["t"] + PAPER_MIN_GAP - time.time()
         if wait > 0:
@@ -280,7 +319,8 @@ class PaperKIS:
                                     "appkey": self.key, "appsecret": self.sec})
             j = r.json()
         except Exception as e:
-            self.log(f"모의 토큰 발급 통신 실패: {type(e).__name__} {str(e)[:120]}")
+            if not isinstance(e, PaperDown):
+                self.log(f"모의 토큰 발급 통신 실패: {type(e).__name__} {str(e)[:120]}")
             return ""
         tok = j.get("access_token")
         if not tok:
@@ -333,7 +373,8 @@ class PaperKIS:
                                        "appkey": self.key, "appsecret": self.sec})
             return r.json().get("HASH", "")
         except Exception as e:
-            self.log(f"hashkey 실패(주문은 계속): {type(e).__name__} {str(e)[:80]}")
+            if not isinstance(e, PaperDown):
+                self.log(f"hashkey 실패(주문은 계속): {type(e).__name__} {str(e)[:80]}")
             return ""
 
     def _headers(self, tr_id: str, extra: dict | None = None) -> dict:
@@ -381,6 +422,12 @@ class PaperKIS:
                      headers=self._headers(tr, {"hashkey": hk} if hk else None))
             j = r.json()
         except NET_ERRORS as e:
+            if not_sent(e):
+                # 접속조차 못 했다 = 주문이 나가지 않았다. 확인 조회도 같은 길이라 실패할 뿐이니
+                # 건너뛰고, 호출부가 다음 회차에 다시 시도하게 둔다.
+                self.last_err = "KIS 모의서버 접속 불가 — 주문 미전송, 다음 회차에 다시 시도"
+                self.log(f"모의 주문 미전송 [{code}]: {type(e).__name__} (접속 단계 실패)")
+                return None
             # **주문은 함부로 다시 보내지 않는다.** 연결이 끊겼다는 것은 응답을
             # 못 받았다는 뜻일 뿐, 주문이 안 들어갔다는 뜻이 아니다. 그냥 재시도하면
             # 같은 종목을 두 번 살 수 있다. 먼저 체결내역으로 들어갔는지 확인하고,
@@ -503,7 +550,8 @@ class PaperKIS:
             if _retry < 1:
                 time.sleep(0.5)
                 return self._bal_raw(ofl, prod, quiet, _retry + 1, fk, nk)
-            self.log(f"모의 잔고조회 통신 실패: {type(e).__name__} {str(e)[:120]}")
+            if not isinstance(e, PaperDown):
+                self.log(f"모의 잔고조회 통신 실패: {type(e).__name__} {str(e)[:120]}")
             return None, "NET"
         if r.status_code != 200 or str(j.get("rt_cd", "1")) != "0":
             code = str(j.get("msg_cd") or f"HTTP{r.status_code}")
@@ -1187,6 +1235,7 @@ def check_exits(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
                 tp = float(cfg.get("TAKE_PROFIT_PCT") or 0.0)
                 p["target"] = avg * (1 + tp / 100) if tp > 0 else 0.0
 
+    netfail: list = []          # 모의서버 접속 불가로 못 낸 청산 (한 줄로 묶어 알림)
     # 손절선이 비어 있는 포지션을 메운다 (예전 버전이 σ 없이 만든 것).
     for code, p in pos.items():
         if p.get("stop"):
@@ -1278,8 +1327,11 @@ def check_exits(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
             last = float(p.get("_fail_note_ts") or 0)
             if time.time() - last >= 1800:
                 p["_fail_note_ts"] = time.time()
-                msgs.append(f"⚠️ *{p.get('name', code)}* {reason} 주문이 실패했습니다 "
-                            f"— 다음 회차에 계속 시도합니다 (같은 알림은 30분에 한 번)\n{err}")
+                if "모의서버 접속 불가" in err:          # 서버 자체가 안 닿으면 종목마다 알리지 않고 한 줄로 묶는다
+                    netfail.append(f"{p.get('name', code)} {reason}")
+                else:
+                    msgs.append(f"⚠️ *{p.get('name', code)}* {reason} 주문이 실패했습니다 "
+                                f"— 다음 회차에 계속 시도합니다 (같은 알림은 30분에 한 번)\n{err}")
             continue
         ret = (px / ent - 1) * 100 if (ent and px) else float("nan")
         # 왕복 거래비용: 증권거래세 0.15% + 수수료·슬리피지 가정. 모의투자는
@@ -1294,5 +1346,8 @@ def check_exits(pk: "PaperKIS", bk: dict, price_fn, cfg: dict, log=print,
         icon = "🟢" if net >= 0 else "🔻"
         msgs.append(f"{icon} *{p.get('name', code)}* {reason} *{net:+.2f}%* _비용 차감_\n"
                     f"`{ent:,.0f} → {px:,.0f}원` _세전 {ret:+.2f}% · 보유 {held}영업일_")
+    if netfail:
+        msgs.append(f"⚠️ *모의 주문 미전송 {len(netfail)}건* — KIS 모의서버에 접속하지 못했습니다\n"
+                    f"{', '.join(netfail)}\n_주문은 나가지 않았습니다 · 다음 회차에 다시 시도 (30분에 한 번 알림)_")
     del bk.setdefault("closed", [])[:-500]
     return msgs

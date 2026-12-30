@@ -140,16 +140,60 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 2026-12 말부터 호스티드 러너(Azure) IP 상당수가 KIS 에 TCP 접속조차 안 된다 (ConnectTimeout —
+      # 12/29 오후·12/30 오전 러너 둘 다 한나절 알림 0건, 모의 시간청산 실패). 같은 시각 다른 IP 는 정상.
+      # 설치 전에 10초 시험해서 막힌 러너면 같은 워크플로를 새로 걸고(다른 러너 = 다른 IP) 이 잡은 끝낸다.
+      # 같은 구간에서 8번까지. 8번 다 막히면 알리고 그대로 진행한다 (감시 루프 안의 10분 무응답 교체와 같은 카운터).
+      - name: KIS 접속 확인 (막힌 러너면 즉시 교체)
+        id: kis
+        if: ${{ !inputs.force && !inputs.paper_probe }}
+        env:
+          GH_TOKEN:  ${{ github.token }}
+          K:         ${{ github.event.inputs.handoff || '0' }}
+          TG_TOKEN:  ${{ secrets.TELEGRAM_TOKEN }}
+          TG_CHAT:   ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          for i in 1 2 3; do
+            if timeout 6 bash -c 'exec 3<>/dev/tcp/openapi.koreainvestment.com/9443' 2>/dev/null; then
+              echo "KIS 직접 접속 OK (러너 교체 ${K}회 뒤)"; exit 0
+            fi
+            sleep 2
+          done
+          S="${{ (github.event.schedule || inputs.slot) }}"
+          case "$S" in
+            "45 23 * * 0-4"|"15 0 * * 1-5") U="12:00" ;;
+            "") U="${{ github.event.inputs.loop_until || '15:35' }}" ;;
+            *)  U="15:35" ;;
+          esac
+          if [ "${K:-0}" -ge 8 ]; then
+            echo "::warning title=KIS 접속 불가::러너 교체 ${K}회 모두 KIS 에 막힘 — 이 러너로 그대로 진행"
+            if [ -n "$TG_TOKEN" ]; then
+              curl -s -o /dev/null --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "parse_mode=HTML" \
+                --data-urlencode "text=⚠️ <b>KR 장중 모니터 — KIS 접속 불가</b>
+          러너를 ${K}번 바꿨는데 모두 KIS 에 접속되지 않습니다 (GitHub 러너 IP 차단).
+          <i>이 구간(~${U}) 알림·모의 청산이 비거나 늦을 수 있습니다.</i>" \
+                "https://api.telegram.org/bot$TG_TOKEN/sendMessage" || true
+            fi
+            exit 0
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/intraday-kr.yml/dispatches" \
+            -f ref=main -f "inputs[loop_until]=$U" -f "inputs[handoff]=$((K + 1))"
+          echo "moved=1" >> "$GITHUB_OUTPUT"
+          echo "::notice title=러너 교체::이 러너 IP 에서 KIS 접속 불가 → 새 러너로 ($((K + 1))/8, ~$U)"
+
       - uses: actions/setup-python@v5
+        if: steps.kis.outputs.moved != '1'
         with:
           python-version: "3.11"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - if: steps.kis.outputs.moved != '1'
+        run: pip install -r requirements.txt
 
       # 실행 간 상태(쿨다운·알림 예산·KIS 토큰)를 캐시로 넘긴다.
       # 매 실행 새 키로 저장하고 restore-keys 로 가장 최근 것을 복원한다.
       - name: 상태 복원
+        if: steps.kis.outputs.moved != '1'
         uses: actions/cache@v4
         with:
           path: state
@@ -158,6 +202,7 @@ jobs:
 
       # KIND 시장경보 상태 (kind-alerts.yml 이 저장) — 알림 종목에 🚨 줄을 붙이는 데만 쓴다 (읽기 전용)
       - name: KIND 시장경보 복원
+        if: steps.kis.outputs.moved != '1'
         uses: actions/cache/restore@v4
         with:
           path: kind_state
@@ -165,6 +210,7 @@ jobs:
           restore-keys: kind-
 
       - name: 구간 결정
+        if: steps.kis.outputs.moved != '1'
         id: seg
         run: |
           S="${{ (github.event.schedule || inputs.slot) }}"
@@ -180,6 +226,7 @@ jobs:
           echo "구간 $K → $U 까지"
 
       - name: 감시 루프
+        if: steps.kis.outputs.moved != '1'
         env:
           ANTHROPIC_API_KEY:      ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}

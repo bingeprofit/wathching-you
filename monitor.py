@@ -2428,13 +2428,14 @@ def handoff(market: str, a, st: dict, once_key: str | None, mins: float) -> bool
     러너의 나가는 IP 가 KIS 에 막힌 것으로 본다. 새 잡은 다른 러너에 뜬다.
     · 상태는 이 잡이 '성공'으로 끝나야 캐시에 저장되므로 예외가 아니라 정상 종료로 넘긴다.
     · 오늘 이 구간을 돌았다는 표시(once_key)는 지워야 새 잡이 '이미 돌았음' 으로 끝나지 않는다.
-    · 같은 날 3번까지만 (HANDOFF_N)."""
+    · 같은 구간에서 8번까지 (HANDOFF_N — 워크플로 시작 단계의 'KIS 접속 확인' 교체와 같은 카운터).
+      12/30: 막힌 IP 비율이 높아(연속 2~3대) 3번으로는 모자랐다."""
     wf, tok, repo = env("HANDOFF_WORKFLOW"), env("GITHUB_TOKEN"), env("GITHUB_REPOSITORY")
     k = int(env("HANDOFF_N", "0") or 0)
     if not (wf and tok and repo):
         return False
-    if k >= 3:
-        log(f"KIS {mins:.0f}분째 응답 없음 — 러너 교체는 오늘 이미 {k}번 해서 더 하지 않습니다")
+    if k >= 8:
+        log(f"KIS {mins:.0f}분째 응답 없음 — 러너 교체를 이미 {k}번 해서 더 하지 않습니다")
         return False
     try:
         r = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/{wf}/dispatches", timeout=20,
@@ -2449,8 +2450,8 @@ def handoff(market: str, a, st: dict, once_key: str | None, mins: float) -> bool
         return False
     if once_key:
         st.pop(once_key, None)
-    log(f"KIS {mins:.0f}분째 응답 없음 → 새 러너로 교체 ({k + 1}/3) — 이 잡은 상태를 저장하고 끝냅니다")
-    _tg_text(f"⚠️ *{market.upper()} 장중 모니터 러너 교체* ({k + 1}/3)\n"
+    log(f"KIS {mins:.0f}분째 응답 없음 → 새 러너로 교체 ({k + 1}/8) — 이 잡은 상태를 저장하고 끝냅니다")
+    _tg_text(f"⚠️ *{market.upper()} 장중 모니터 러너 교체* ({k + 1}/8)\n"
              f"_이 러너에서 KIS 가 {mins:.0f}분째 응답하지 않아 새 러너로 옮깁니다. 몇 분 뒤 이어서 감시합니다._")
     return True
 
